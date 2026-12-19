@@ -1,0 +1,6 @@
+{
+  "name": "Aurum Intelligence",
+  "description": "Professional Gold (XAUUSD) economic calendar, macroeconomic intelligence, market monitor, and historical release reaction tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

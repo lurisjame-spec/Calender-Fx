@@ -1,0 +1,244 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.AurumApplication
+import com.example.data.remote.NetworkClient
+import com.example.data.repository.SyncSummary
+import com.example.data.sync.AlertScheduler
+import com.example.domain.intelligence.AiMacroBrief
+import com.example.domain.intelligence.GoldIntelligenceEngine
+import com.example.domain.model.ApiProviderStatus
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.AppThemeMode
+import com.example.domain.model.AppTimezone
+import com.example.domain.model.CalendarViewMode
+import com.example.domain.model.EconomicEvent
+import com.example.domain.model.EventCategory
+import com.example.domain.model.FedAnnouncement
+import com.example.domain.model.GoldImpactAnalysis
+import com.example.domain.model.HistoricalRelease
+import com.example.domain.model.ImpactLevel
+import com.example.domain.model.MarketQuote
+import com.example.domain.model.UserPreferencesState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface AiBriefUiState {
+    data object Idle : AiBriefUiState
+    data object Loading : AiBriefUiState
+    data class Success(val brief: AiMacroBrief) : AiBriefUiState
+    data class Error(val message: String) : AiBriefUiState
+}
+
+data class CalendarFilterState(
+    val viewMode: CalendarViewMode = CalendarViewMode.MONTHLY,
+    val searchQuery: String = "",
+    val selectedCategory: EventCategory? = null,
+    val selectedImpact: ImpactLevel? = null,
+    val selectedCurrency: String = "USD",
+    val selectedCountry: String = "US"
+)
+
+class AurumViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as AurumApplication).container
+    private val repo = container.repository
+    private val prefsRepo = container.preferences
+    private val aiService = container.aiCommentaryService
+
+    val events: StateFlow<List<EconomicEvent>> = repo.eventsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val quotes: StateFlow<List<MarketQuote>> = repo.marketQuotesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val historicalReleases: StateFlow<List<HistoricalRelease>> = repo.historicalReleasesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val fedAnnouncements: StateFlow<List<FedAnnouncement>> = repo.fedAnnouncementsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val providerStatuses: StateFlow<List<ApiProviderStatus>> = repo.providerStatusesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferencesState())
+
+    val lastFullSyncMs: StateFlow<Long?> = prefsRepo.lastFullSyncFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _isOffline = MutableStateFlow(!NetworkClient.isNetworkAvailable(application))
+    val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
+
+    private val _lastSyncSummary = MutableStateFlow<SyncSummary?>(null)
+    val lastSyncSummary: StateFlow<SyncSummary?> = _lastSyncSummary.asStateFlow()
+
+    private val _calendarFilter = MutableStateFlow(CalendarFilterState())
+    val calendarFilter: StateFlow<CalendarFilterState> = _calendarFilter.asStateFlow()
+
+    private val _selectedIntelEventId = MutableStateFlow<String?>(null)
+    val selectedIntelEventId: StateFlow<String?> = _selectedIntelEventId.asStateFlow()
+
+    private val _selectedHistorySeries = MutableStateFlow("CUUR0000SA0")
+    val selectedHistorySeries: StateFlow<String> = _selectedHistorySeries.asStateFlow()
+
+    private val _detailEventId = MutableStateFlow<String?>(null)
+    val detailEventId: StateFlow<String?> = _detailEventId.asStateFlow()
+
+    private val _aiStateMap = MutableStateFlow<Map<String, AiBriefUiState>>(emptyMap())
+    val aiStateMap: StateFlow<Map<String, AiBriefUiState>> = _aiStateMap.asStateFlow()
+
+    private val _nowEpochMs = MutableStateFlow(System.currentTimeMillis())
+    val nowEpochMs: StateFlow<Long> = _nowEpochMs.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repo.ensureSeeded()
+            syncNow()
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                _nowEpochMs.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun syncNow() {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _isOffline.value = !NetworkClient.isNetworkAvailable(getApplication())
+            try {
+                val summary = repo.synchronizeAll()
+                _lastSyncSummary.value = summary
+                _isOffline.value = summary.isOffline
+                val currentPrefs = prefsRepo.preferencesFlow.first()
+                val currentEvents = events.value
+                if (currentEvents.isNotEmpty()) {
+                    AlertScheduler.scheduleUpcomingAlerts(getApplication(), currentEvents, currentPrefs)
+                }
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun analyzeEvent(event: EconomicEvent): GoldImpactAnalysis {
+        return GoldIntelligenceEngine.analyze(event, quotes.value)
+    }
+
+    fun generateAiCommentary(event: EconomicEvent) {
+        val currentState = _aiStateMap.value[event.id]
+        if (currentState is AiBriefUiState.Loading) return
+
+        val analysis = analyzeEvent(event)
+        val lang = preferences.value.language
+        _aiStateMap.value = _aiStateMap.value + (event.id to AiBriefUiState.Loading)
+
+        viewModelScope.launch {
+            val result = aiService.generateBrief(event, analysis, lang)
+            val newState = result.fold(
+                onSuccess = { AiBriefUiState.Success(it) },
+                onFailure = {
+                    AiBriefUiState.Error(it.localizedMessage ?: "Failed to generate AI commentary.")
+                }
+            )
+            _aiStateMap.value = _aiStateMap.value + (event.id to newState)
+        }
+    }
+
+    fun openEventDetail(eventId: String) {
+        _detailEventId.value = eventId
+    }
+
+    fun closeEventDetail() {
+        _detailEventId.value = null
+    }
+
+    fun selectIntelEvent(eventId: String) {
+        _selectedIntelEventId.value = eventId
+    }
+
+    fun selectHistorySeries(seriesCode: String) {
+        _selectedHistorySeries.value = seriesCode
+    }
+
+    fun toggleEventAlert(event: EconomicEvent, enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setEventAlert(event.id, enabled)
+            if (enabled) {
+                AlertScheduler.scheduleUpcomingAlerts(
+                    getApplication(),
+                    listOf(event.copy(alertEnabled = true)),
+                    preferences.value
+                )
+            }
+        }
+    }
+
+    fun updateViewMode(mode: CalendarViewMode) {
+        _calendarFilter.value = _calendarFilter.value.copy(viewMode = mode)
+    }
+
+    fun updateSearch(query: String) {
+        _calendarFilter.value = _calendarFilter.value.copy(searchQuery = query)
+    }
+
+    fun updateCategoryFilter(category: EventCategory?) {
+        _calendarFilter.value = _calendarFilter.value.copy(selectedCategory = category)
+    }
+
+    fun updateImpactFilter(impact: ImpactLevel?) {
+        _calendarFilter.value = _calendarFilter.value.copy(selectedImpact = impact)
+    }
+
+    fun resetFilters() {
+        _calendarFilter.value = CalendarFilterState(viewMode = _calendarFilter.value.viewMode)
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch { prefsRepo.setLanguage(language) }
+    }
+
+    fun setTimezone(timezone: AppTimezone) {
+        viewModelScope.launch { prefsRepo.setTimezone(timezone) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setDefaultImpact(impact: ImpactLevel) {
+        viewModelScope.launch {
+            prefsRepo.setDefaultImpact(impact)
+            _calendarFilter.value = _calendarFilter.value.copy(selectedImpact = impact)
+        }
+    }
+
+    fun updateBooleanPref(key: String, value: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateBoolean(key, value)
+            val updatedPrefs = prefsRepo.preferencesFlow.first()
+            AlertScheduler.scheduleUpcomingAlerts(getApplication(), events.value, updatedPrefs)
+        }
+    }
+
+    fun setSyncInterval(hours: Int, context: Context) {
+        viewModelScope.launch {
+            prefsRepo.setSyncIntervalHours(hours)
+            AlertScheduler.configurePeriodicSync(context, hours)
+        }
+    }
+}
