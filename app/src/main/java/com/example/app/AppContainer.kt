@@ -9,6 +9,7 @@ import com.example.data.remote.BlsApiService
 import com.example.data.remote.FairEconomyCalendarService
 import com.example.data.remote.FedRssService
 import com.example.data.remote.FredApiService
+import com.example.data.remote.MarketHistoryService
 import com.example.data.remote.MarketProxyService
 import com.example.data.remote.TreasuryFeedService
 import com.example.data.repository.AurumRepository
@@ -25,6 +26,7 @@ class AppContainer(context: Context) {
     val fredService: FredApiService = FredApiService()
     val beaService: BeaApiService = BeaApiService()
     val marketProxyService: MarketProxyService = MarketProxyService()
+    val marketHistoryService: MarketHistoryService = MarketHistoryService()
     val aiCommentaryService: AiCommentaryService = AiCommentaryService()
 
     val repository: AurumRepository = AurumRepository(
@@ -38,6 +40,7 @@ class AppContainer(context: Context) {
         blsService = blsService,
         fredService = fredService,
         beaService = beaService,
-        marketProxyService = marketProxyService
+        marketProxyService = marketProxyService,
+        marketHistoryService = marketHistoryService
     )
 }

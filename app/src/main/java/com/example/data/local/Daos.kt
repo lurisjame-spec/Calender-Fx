@@ -31,6 +31,9 @@ interface EconomicEventDao {
 
     @Query("DELETE FROM economic_events WHERE releaseTimeEpochMs < :olderThanMs AND isLiveVerified = 0")
     suspend fun purgeStaleScheduled(olderThanMs: Long)
+
+    @Query("DELETE FROM economic_events WHERE releaseTimeEpochMs BETWEEN :fromMs AND :toMs AND isLiveVerified = 0")
+    suspend fun purgeScheduledInRange(fromMs: Long, toMs: Long)
 }
 
 @Dao
@@ -101,3 +104,19 @@ interface EventJournalDao {
     @Query("DELETE FROM event_journal WHERE eventId = :eventId")
     suspend fun deleteByEventId(eventId: String)
 }
+
+@Dao
+interface DailyMarketBarDao {
+    @Query("SELECT * FROM daily_market_bars ORDER BY dateIso ASC")
+    fun observeAll(): Flow<List<DailyMarketBarEntity>>
+
+    @Query("SELECT * FROM daily_market_bars WHERE symbol = :symbol ORDER BY dateIso ASC")
+    suspend fun getBySymbolOnce(symbol: String): List<DailyMarketBarEntity>
+
+    @Query("SELECT COUNT(*) FROM daily_market_bars WHERE symbol = :symbol")
+    suspend fun countBySymbol(symbol: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(bars: List<DailyMarketBarEntity>)
+}
+

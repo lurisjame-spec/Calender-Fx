@@ -188,3 +188,45 @@ data class UserPreferencesState(
     val defaultCountry: String = "US",
     val defaultImpact: ImpactLevel = ImpactLevel.HIGH
 )
+
+data class DailyMarketBar(
+    val id: String,
+    val symbol: String,
+    val dateIso: String,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val dailyChange: Double?,
+    val dailyChangePct: Double?,
+    val source: String,
+    val fetchedAtEpochMs: Long
+) {
+    val intradayRange: Double get() = (high - low).coerceAtLeast(0.0)
+}
+
+enum class ImpactSortMode {
+    NEWEST, BIGGEST_GOLD_MOVE, BIGGEST_DXY_MOVE
+}
+
+enum class ImpactDirectionFilter {
+    ALL, GOLD_UP, GOLD_DOWN, DXY_UP, DXY_DOWN, USD_HIGH
+}
+
+data class NewsImpactRecord(
+    val event: EconomicEvent,
+    val sessionDateIso: String,
+    val xauBar: DailyMarketBar?,
+    val dxyBar: DailyMarketBar?,
+    val matchedOnExactDay: Boolean,
+    val coDriverCount: Int,
+    val coDriverTitles: List<String>,
+    val surpriseTag: String?,
+    val surpriseIsHotOrBeat: Boolean?,
+    val reasonEn: String,
+    val reasonMy: String
+) {
+    val absGoldChangePct: Double get() = kotlin.math.abs(xauBar?.dailyChangePct ?: -1.0)
+    val absDxyChangePct: Double get() = kotlin.math.abs(dxyBar?.dailyChangePct ?: -1.0)
+}
+

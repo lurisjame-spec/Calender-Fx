@@ -3,11 +3,14 @@ package com.example
 import com.example.core.time.SessionName
 import com.example.core.time.TimezoneUtils
 import com.example.core.time.TradingSessionUtils
+import com.example.data.remote.MarketHistoryService
 import com.example.data.remote.ReleaseCalendarProvider
 import com.example.domain.intelligence.GoldIntelligenceEngine
 import com.example.domain.intelligence.MacroSurpriseDetector
+import com.example.domain.intelligence.NewsImpactReasonEngine
 import com.example.domain.intelligence.SurpriseDirection
 import com.example.domain.model.AppTimezone
+import com.example.domain.model.DailyMarketBar
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventCategory
@@ -62,6 +65,22 @@ class AurumDomainTest {
         assertTrue(cats.contains(EventCategory.FEDERAL_RESERVE.name))
         assertTrue(cats.contains(EventCategory.ECONOMIC_GROWTH.name))
         assertTrue(cats.contains(EventCategory.TREASURY_BOND.name))
+    }
+
+    @Test
+    fun releaseCalendarCoversNextTwelveMonthsWithHonestScheduledFlags() {
+        val ref = LocalDate.of(2026, 12, 19)
+        val events = ReleaseCalendarProvider.generateWindow(referenceDate = ref, monthsAhead = 12)
+        val monthKeys = events.map {
+            java.time.Instant.ofEpochMilli(it.releaseTimeEpochMs)
+                .atZone(TimezoneUtils.NEW_YORK)
+                .toLocalDate()
+                .let { d -> "${d.year}-${d.monthValue.toString().padStart(2, '0')}" }
+        }.toSet()
+        assertTrue(monthKeys.contains("2027-01"))
+        assertTrue(monthKeys.contains("2027-06"))
+        assertTrue(monthKeys.contains("2027-12"))
+        assertTrue(events.all { !it.isLiveVerified && it.eventType == "scheduled" && it.actualValue == null && it.forecastValue == null })
     }
 
     @Test
@@ -161,6 +180,76 @@ class AurumDomainTest {
         assertEquals(2.35, fredSnap.effectiveBreakeven!!, 0.001)
         assertEquals(2.15, fredSnap.realPolicyRate!!, 0.001)
         assertTrue(fredSnap.sourceSummary.contains("FRED"))
+    }
+
+    @Test
+    fun stooqCsvParsesGoldAndRejectsHtmlErrors() {
+        val csv = """
+            Date,Open,High,Low,Close
+            2026-12-15,2620.0,2640.0,2610.0,2630.0
+            2026-12-16,2630.0,2665.0,2625.0,2656.3
+        """.trimIndent()
+        val bars = MarketHistoryService().parseStooqCsv(
+            csv = csv,
+            symbol = MarketHistoryService.SYMBOL_XAUUSD,
+            source = MarketHistoryService.SOURCE_STOOQ_XAU,
+            cutoffDate = LocalDate.of(2026, 1, 1),
+            fetchedAtMs = 1000L
+        )
+        assertEquals(2, bars.size)
+        assertEquals(26.3, bars[1].dailyChange!!, 0.001)
+        assertEquals(1.0, bars[1].dailyChangePct!!, 0.001)
+
+        val badHtml = "<html><body>Exceeded daily hits</body></html>"
+        assertTrue(
+            MarketHistoryService().parseStooqCsv(
+                badHtml,
+                MarketHistoryService.SYMBOL_XAUUSD,
+                MarketHistoryService.SOURCE_STOOQ_XAU,
+                LocalDate.of(2026, 1, 1),
+                1000L
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun newsImpactEngineExplainsAlignedDivergentAndInvertedReleases() {
+        val cpiTime = TimezoneUtils.nyDateTimeToEpochMs(LocalDate.of(2026, 12, 10), 8, 30)
+        val hotCpi = sampleEvent(actual = "3.1%", forecast = "2.8%").copy(
+            id = "CPI-HOT",
+            title = "CPI y/y",
+            releaseTimeEpochMs = cpiTime
+        )
+        val sameDayJobless = sampleEvent(actual = "240K", forecast = "220K").copy(
+            id = "CLAIMS",
+            title = "Initial Jobless Claims",
+            category = EventCategory.EMPLOYMENT,
+            releaseTimeEpochMs = cpiTime
+        )
+        val bars = listOf(
+            DailyMarketBar("XAUUSD_2026-12-10", "XAUUSD", "2026-12-10", 2680.0, 2685.0, 2635.0, 2642.0, -38.0, -1.42, "Stooq", 1L),
+            DailyMarketBar("DXY_2026-12-10", "DXY", "2026-12-10", 106.0, 106.8, 105.9, 106.65, 0.65, 0.61, "Stooq", 1L)
+        )
+        val records = NewsImpactReasonEngine.buildRecords(
+            events = listOf(hotCpi, sameDayJobless),
+            dailyBars = bars,
+            nowEpochMs = cpiTime + 86_400_000L
+        )
+        assertEquals(2, records.size)
+        val cpiRec = records.first { it.event.id == "CPI-HOT" }
+        assertTrue(cpiRec.surpriseTag!!.startsWith("HOT"))
+        assertEquals(true, cpiRec.surpriseIsHotOrBeat)
+        assertEquals(1, cpiRec.coDriverCount)
+        assertTrue(cpiRec.reasonEn.contains("DXY rose"))
+        assertTrue(cpiRec.reasonEn.contains("Gold fell"))
+        assertTrue(cpiRec.reasonMy.contains("DXY"))
+        assertTrue(cpiRec.reasonMy.contains("ရွှေ"))
+
+        // Jobless claims higher than forecast is WEAK labor (dovish / USD-bearish)
+        val claimsRec = records.first { it.event.id == "CLAIMS" }
+        assertTrue(claimsRec.surpriseTag!!.startsWith("WEAK"))
+        assertEquals(false, claimsRec.surpriseIsHotOrBeat)
+        assertTrue(claimsRec.reasonEn.contains("Despite softer headline data"))
     }
 
     private fun sampleEvent(actual: String?, forecast: String?) = EconomicEvent(

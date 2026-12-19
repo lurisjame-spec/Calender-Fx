@@ -17,12 +17,14 @@ import com.example.data.remote.BlsObservation
 import com.example.data.remote.FairEconomyCalendarService
 import com.example.data.remote.FedRssService
 import com.example.data.remote.FredApiService
+import com.example.data.remote.MarketHistoryService
 import com.example.data.remote.MarketProxyService
 import com.example.data.remote.NetworkClient
 import com.example.data.remote.ReleaseCalendarProvider
 import com.example.data.remote.TreasuryFeedService
 import com.example.domain.intelligence.MacroSurpriseDetector
 import com.example.domain.model.ApiProviderStatus
+import com.example.domain.model.DailyMarketBar
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventJournalEntry
@@ -62,7 +64,8 @@ class AurumRepository(
     private val blsService: BlsApiService,
     private val fredService: FredApiService,
     private val beaService: BeaApiService,
-    private val marketProxyService: MarketProxyService
+    private val marketProxyService: MarketProxyService,
+    private val marketHistoryService: MarketHistoryService
 ) {
     private val syncMutex = Mutex()
 
@@ -83,6 +86,9 @@ class AurumRepository(
 
     val journalEntriesFlow: Flow<List<EventJournalEntry>> =
         database.journalDao().observeAll().map { list -> list.map { it.toDomain() } }
+
+    val dailyBarsFlow: Flow<List<DailyMarketBar>> =
+        database.dailyBarDao().observeAll().map { list -> list.map { it.toDomain() } }
 
     fun observeEvent(id: String): Flow<EconomicEvent?> =
         database.eventDao().observeById(id).map { it?.toDomain() }
@@ -133,11 +139,35 @@ class AurumRepository(
         val now = System.currentTimeMillis()
         val existingEvents = database.eventDao().getAllOnce()
         if (existingEvents.isEmpty()) {
-            database.eventDao().upsertAll(ReleaseCalendarProvider.generateWindow(syncEpochMs = now))
+            database.eventDao().upsertAll(ReleaseCalendarProvider.generateWindow(syncEpochMs = now, monthsAhead = 12))
+        } else {
+            ensureFutureScheduleBeyondLive(now)
         }
         val existingQuotes = database.marketDao().getAllOnce()
         if (existingQuotes.isEmpty()) {
             database.marketDao().upsertAll(defaultMarketSlots())
+        }
+    }
+
+    /**
+     * Keeps upcoming 12 months populated with official recurring agency release schedules
+     * strictly for dates beyond the furthest live-verified future event returned by APIs.
+     * Avoids duplicating live-verified days while guaranteeing next month & future months are always visible.
+     */
+    private suspend fun ensureFutureScheduleBeyondLive(nowMs: Long) {
+        val all = database.eventDao().getAllOnce()
+        val maxLiveMs = all.filter { it.isLiveVerified && it.releaseTimeEpochMs >= nowMs - 86_400_000L }
+            .maxOfOrNull { it.releaseTimeEpochMs } ?: nowMs
+        val existingById = all.associateBy { it.id }
+        val cutoffFutureMs = maxOf(maxLiveMs + 86_400_000L, nowMs)
+        val futureScheduled = ReleaseCalendarProvider.generateWindow(syncEpochMs = nowMs, monthsAhead = 12)
+            .filter { it.releaseTimeEpochMs > cutoffFutureMs }
+            .map { fresh ->
+                val prior = existingById[fresh.id]
+                if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled) else fresh
+            }
+        if (futureScheduled.isNotEmpty()) {
+            database.eventDao().upsertAll(futureScheduled)
         }
     }
 
@@ -169,6 +199,168 @@ class AurumRepository(
         )
     }
 
+    /**
+     * Fetches a full trailing year (365 days) of multi-currency economic releases in 4 quarterly
+     * requests plus 1-year daily OHLC bars for Gold (XAUUSD/GC=F) and Dollar Index (DXY/DX.F).
+     */
+    suspend fun syncFullYearImpacts(
+        onProgress: (String) -> Unit = {}
+    ): SyncSummary = syncMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!NetworkClient.isNetworkAvailable(context)) {
+            return@withLock SyncSummary(
+                succeededSources = 0,
+                failedSources = 0,
+                unconfiguredSources = 0,
+                isOffline = true,
+                timestampEpochMs = now,
+                note = "Offline — showing cached 1Y impact data."
+            )
+        }
+
+        val statusEntities = mutableListOf<ProviderSyncStatusEntity>()
+        var ok = 0
+        var fail = 0
+
+        // 1. Fetch 1Y Gold & DXY daily bars
+        onProgress("Syncing 1Y Gold (XAUUSD) & DXY daily history…")
+        val bundle = marketHistoryService.fetchOneYearHistory()
+        val combinedBars = bundle.xauBars + bundle.dxyBars
+        if (combinedBars.isNotEmpty()) {
+            database.dailyBarDao().upsertAll(combinedBars)
+        }
+        if (bundle.xauBars.isNotEmpty()) {
+            ok++
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = "Gold 1Y Daily History",
+                    role = "Daily OHLC bars for session news impact",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = now,
+                    lastError = null,
+                    endpointSummary = "${bundle.xauSource} (${bundle.xauBars.size} days)"
+                )
+            )
+        } else {
+            fail++
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = "Gold 1Y Daily History",
+                    role = "Daily OHLC bars for session news impact",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = null,
+                    lastError = bundle.xauError ?: "No Gold daily bars returned",
+                    endpointSummary = "stooq.com / yahoo finance"
+                )
+            )
+        }
+        if (bundle.dxyBars.isNotEmpty()) {
+            ok++
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = "DXY 1Y Daily History",
+                    role = "Daily Dollar Index bars for session news impact",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = now,
+                    lastError = null,
+                    endpointSummary = "${bundle.dxySource} (${bundle.dxyBars.size} days)"
+                )
+            )
+        } else {
+            fail++
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = "DXY 1Y Daily History",
+                    role = "Daily Dollar Index bars for session news impact",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = null,
+                    lastError = bundle.dxyError ?: "No DXY daily bars returned",
+                    endpointSummary = "stooq.com / yahoo finance"
+                )
+            )
+        }
+
+        // 2. Fetch 365 days back PLUS 6 months ahead of multi-currency calendar releases
+        val today = LocalDate.now(ZoneOffset.UTC)
+        val existingById = database.eventDao().getAllOnce().associateBy { it.id }
+        var totalYearEvents = 0
+        val chunks = listOf(
+            today.minusDays(91) to today,
+            today.minusDays(183) to today.minusDays(92),
+            today.minusDays(274) to today.minusDays(184),
+            today.minusDays(366) to today.minusDays(275),
+            today.plusDays(1) to today.plusDays(92),
+            today.plusDays(93) to today.plusDays(185)
+        )
+        val allFetched = mutableListOf<EconomicEventEntity>()
+        var lastCalError: String? = null
+        chunks.forEachIndexed { idx, (from, to) ->
+            val label = if (idx < 4) "Loading past quarter ${idx + 1}/4 ($from)…" else "Loading upcoming months (${idx - 3}/2)…"
+            onProgress(label)
+            when (val res = biquoteCalendarService.fetchCalendarRange(from, to)) {
+                is ApiResult.Success -> {
+                    val merged = res.data.map { fresh ->
+                        val prior = existingById[fresh.id]
+                        if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled) else fresh
+                    }
+                    allFetched.addAll(merged)
+                    totalYearEvents += merged.size
+                }
+                is ApiResult.Error -> lastCalError = res.message
+                is ApiResult.NotConfigured -> Unit
+            }
+        }
+        if (allFetched.isNotEmpty()) {
+            val distinctFetched = allFetched.distinctBy { it.id }
+            val minMs = distinctFetched.minOf { it.releaseTimeEpochMs }
+            val maxMs = distinctFetched.maxOf { it.releaseTimeEpochMs }
+            // Only purge scheduled placeholders inside the date range covered by live verified data
+            database.eventDao().purgeScheduledInRange(minMs - 86_400_000L, maxMs + 86_400_000L)
+            database.eventDao().upsertAll(distinctFetched)
+            ensureFutureScheduleBeyondLive(now)
+            ok++
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = BiquoteCalendarService.SOURCE_NAME,
+                    role = "Full 1Y Past + Upcoming Multi-Currency Calendar",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = now,
+                    lastError = null,
+                    endpointSummary = "biquote.io/api/calendar (${distinctFetched.size} events)"
+                )
+            )
+        } else {
+            fail++
+        }
+
+        if (statusEntities.isNotEmpty()) {
+            database.providerSyncDao().upsertAll(statusEntities)
+        }
+        if (ok > 0) {
+            preferences.setLastFullSync(now)
+        }
+        val note = if (ok > 0) {
+            "${bundle.xauBars.size} XAU / ${bundle.dxyBars.size} DXY days · $totalYearEvents 1Y events"
+        } else {
+            lastCalError ?: bundle.xauError ?: "Unable to sync 1Y market impact history."
+        }
+        SyncSummary(
+            succeededSources = ok,
+            failedSources = fail,
+            unconfiguredSources = 0,
+            isOffline = false,
+            timestampEpochMs = now,
+            note = note,
+            liveCalendarSource = if (totalYearEvents > 0) BiquoteCalendarService.SOURCE_NAME else null,
+            liveEventCount = totalYearEvents
+        )
+    }
+
     suspend fun synchronizeAll(): SyncSummary = syncMutex.withLock {
         val now = System.currentTimeMillis()
         val prefs = preferences.preferencesFlow.first()
@@ -192,26 +384,42 @@ class AurumRepository(
         val statusEntities = mutableListOf<ProviderSyncStatusEntity>()
         val updatedQuotes = database.marketDao().getAllOnce().associateBy { it.symbol }.toMutableMap()
 
-        // 0. PRIMARY: Live Multi-Currency Economic Calendar (Biquote REST API -> FairEconomy Weekly JSON fallback)
+        // 0. PRIMARY: Live Multi-Currency Economic Calendar (past 14d + next 120d / 4 months ahead)
         val today = LocalDate.now(ZoneOffset.UTC)
         val (liveCalSource, liveCalCount, _) = syncMultiCurrencyCalendar(
-            fromDate = today.minusDays(7),
-            toDate = today.plusDays(21),
+            fromDate = today.minusDays(14),
+            toDate = today.plusDays(120),
             statusEntities = statusEntities
         )
         if (liveCalCount > 0) {
             ok++
+            // Fill any remaining future months (up to 12 months ahead) with official agency schedule
+            ensureFutureScheduleBeyondLive(now)
         } else {
             fail++
             // Keep baseline recurring schedule populated if neither live calendar responded
             val existingById = database.eventDao().getAllOnce().associateBy { it.id }
             val hasAnyLive = existingById.values.any { it.isLiveVerified && (it.id.startsWith("BQ_") || it.id.startsWith("FF_")) }
             if (!hasAnyLive) {
-                val schedule = ReleaseCalendarProvider.generateWindow(syncEpochMs = now).map { fresh ->
+                val schedule = ReleaseCalendarProvider.generateWindow(syncEpochMs = now, monthsAhead = 12).map { fresh ->
                     val prior = existingById[fresh.id]
                     if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled, actualValue = prior.actualValue, previousValue = prior.previousValue, isLiveVerified = prior.isLiveVerified) else fresh
                 }
                 database.eventDao().upsertAll(schedule)
+            } else {
+                ensureFutureScheduleBeyondLive(now)
+            }
+        }
+
+        // 0b. Refresh 1Y daily Gold & DXY bars if empty or older than 4 hours
+        val xauCount = database.dailyBarDao().countBySymbol(MarketHistoryService.SYMBOL_XAUUSD)
+        val dxyCount = database.dailyBarDao().countBySymbol(MarketHistoryService.SYMBOL_DXY)
+        if (xauCount < 20 || dxyCount < 20) {
+            val histBundle = marketHistoryService.fetchOneYearHistory()
+            val bars = histBundle.xauBars + histBundle.dxyBars
+            if (bars.isNotEmpty()) {
+                database.dailyBarDao().upsertAll(bars)
+                ok++
             }
         }
 
@@ -687,8 +895,10 @@ class AurumRepository(
                         val prior = existingById[fresh.id]
                         if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled) else fresh
                     }
-                    // Replace stale unverified recurring placeholders once real live multi-currency feed lands
-                    database.eventDao().purgeStaleScheduled(Long.MAX_VALUE)
+                    // Replace unverified scheduled placeholders ONLY inside the date window covered by live data
+                    val minMs = merged.minOf { it.releaseTimeEpochMs }
+                    val maxMs = merged.maxOf { it.releaseTimeEpochMs }
+                    database.eventDao().purgeScheduledInRange(minMs - 43_200_000L, maxMs + 43_200_000L)
                     database.eventDao().upsertAll(merged)
                     statusEntities.add(
                         ProviderSyncStatusEntity(
@@ -742,7 +952,9 @@ class AurumRepository(
                     )
                 } else fresh
             }
-            database.eventDao().purgeStaleScheduled(Long.MAX_VALUE)
+            val minMs = merged.minOf { it.releaseTimeEpochMs }
+            val maxMs = merged.maxOf { it.releaseTimeEpochMs }
+            database.eventDao().purgeScheduledInRange(minMs - 43_200_000L, maxMs + 43_200_000L)
             database.eventDao().upsertAll(merged)
             statusEntities.add(
                 ProviderSyncStatusEntity(

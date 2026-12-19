@@ -42,6 +42,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -182,6 +183,11 @@ fun CalendarScreen(
         (if (filter.selectedCategory != null) 1 else 0)
 
     val liveCount = remember(events) { events.count { it.isLiveVerified } }
+    val furthestMonthLabel = remember(events, timezone) {
+        events.maxOfOrNull { it.releaseTimeEpochMs }?.let { maxMs ->
+            RANGE_MONTH_FMT.format(TimezoneUtils.toLocalDate(maxMs, timezone))
+        }
+    }
 
     Column(
         modifier = modifier
@@ -321,6 +327,17 @@ fun CalendarScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        // Slim live sync progress indicator when navigating months or refreshing
+        if (isSyncing) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
         }
 
         // Optional Offline Banner
@@ -721,12 +738,22 @@ fun CalendarScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Green = Actual > Forecast · Red = Actual < Forecast · * = Prior revised",
+                            text = "Green = Actual > Forecast · Red = Actual < Forecast · * = Prior revised · EST = Agency schedule",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 9.sp,
                             color = AurumTheme.colors.textMuted,
                             textAlign = TextAlign.Center
                         )
+                        if (furthestMonthLabel != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Upcoming schedule loaded through $furthestMonthLabel",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 9.sp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -867,6 +894,22 @@ private fun ForexFactoryEventRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
+            if (!event.isLiveVerified && event.releaseTimeEpochMs > nowEpochMs) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "EST",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AurumTheme.colors.mixed
+                    )
+                }
+            }
             if (event.alertEnabled && event.releaseTimeEpochMs > nowEpochMs) {
                 Icon(
                     imageVector = Icons.Rounded.NotificationsActive,

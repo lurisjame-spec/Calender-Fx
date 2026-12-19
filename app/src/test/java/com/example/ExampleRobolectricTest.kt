@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.remote.BiquoteCalendarService
 import com.example.data.remote.FairEconomyCalendarService
+import com.example.data.remote.MarketHistoryService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -116,5 +118,43 @@ class ExampleRobolectricTest {
     assertEquals("JPY", jpyHol.currency)
     assertEquals("HOLIDAY", jpyHol.impactName)
     assertNull(jpyHol.forecastValue)
+  }
+
+  @Test
+  fun yahooChartJsonParsesDailyBarsWithChange() {
+    val json = """
+        {
+          "chart": {
+            "result": [
+              {
+                "timestamp": [1765756800, 1765843200],
+                "indicators": {
+                  "quote": [
+                    {
+                      "open": [2640.0, 2650.0],
+                      "high": [2660.0, 2690.0],
+                      "low": [2635.0, 2645.0],
+                      "close": [2650.0, 2680.0]
+                    }
+                  ]
+                }
+              }
+            ],
+            "error": null
+          }
+        }
+    """.trimIndent()
+    val bars = MarketHistoryService().parseYahooChartJson(
+      json = json,
+      symbol = MarketHistoryService.SYMBOL_XAUUSD,
+      source = MarketHistoryService.SOURCE_YAHOO_XAU,
+      cutoffDate = LocalDate.of(2025, 1, 1),
+      fetchedAtMs = 5000L
+    )
+    assertEquals(2, bars.size)
+    assertNull(bars[0].dailyChange)
+    assertEquals(30.0, bars[1].dailyChange!!, 0.001)
+    assertEquals((30.0 / 2650.0) * 100.0, bars[1].dailyChangePct!!, 0.001)
+    assertEquals(45.0, bars[1].high - bars[1].low, 0.001)
   }
 }

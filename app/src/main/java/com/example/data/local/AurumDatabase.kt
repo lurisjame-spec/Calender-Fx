@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FedAnnouncementEntity::class,
         ProviderSyncStatusEntity::class,
         NotificationLogEntity::class,
-        EventJournalEntity::class
+        EventJournalEntity::class,
+        DailyMarketBarEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AurumDatabase : RoomDatabase() {
@@ -28,6 +29,7 @@ abstract class AurumDatabase : RoomDatabase() {
     abstract fun providerSyncDao(): ProviderSyncDao
     abstract fun notificationLogDao(): NotificationLogDao
     abstract fun journalDao(): EventJournalDao
+    abstract fun dailyBarDao(): DailyMarketBarDao
 
     companion object {
         @Volatile
@@ -59,6 +61,29 @@ abstract class AurumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_market_bars` (
+                        `id` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `dateIso` TEXT NOT NULL,
+                        `open` REAL NOT NULL,
+                        `high` REAL NOT NULL,
+                        `low` REAL NOT NULL,
+                        `close` REAL NOT NULL,
+                        `dailyChange` REAL,
+                        `dailyChangePct` REAL,
+                        `source` TEXT NOT NULL,
+                        `fetchedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AurumDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -66,7 +91,7 @@ abstract class AurumDatabase : RoomDatabase() {
                     AurumDatabase::class.java,
                     "aurum_intelligence.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -110,3 +110,19 @@ data class EventJournalEntity(
     val takeawayNote: String,
     val updatedAtEpochMs: Long
 )
+
+@Entity(tableName = "daily_market_bars")
+data class DailyMarketBarEntity(
+    @PrimaryKey val id: String,
+    val symbol: String,
+    val dateIso: String,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val dailyChange: Double?,
+    val dailyChangePct: Double?,
+    val source: String,
+    val fetchedAtEpochMs: Long
+)
+

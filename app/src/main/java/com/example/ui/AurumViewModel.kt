@@ -12,25 +12,31 @@ import com.example.data.repository.SyncSummary
 import com.example.data.sync.AlertScheduler
 import com.example.domain.intelligence.AiMacroBrief
 import com.example.domain.intelligence.GoldIntelligenceEngine
+import com.example.domain.intelligence.NewsImpactReasonEngine
 import com.example.domain.model.ApiProviderStatus
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.CalendarViewMode
+import com.example.domain.model.DailyMarketBar
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventCategory
 import com.example.domain.model.EventJournalEntry
 import com.example.domain.model.FedAnnouncement
 import com.example.domain.model.GoldImpactAnalysis
 import com.example.domain.model.HistoricalRelease
+import com.example.domain.model.ImpactDirectionFilter
 import com.example.domain.model.ImpactLevel
+import com.example.domain.model.ImpactSortMode
 import com.example.domain.model.MarketQuote
+import com.example.domain.model.NewsImpactRecord
 import com.example.domain.model.UserPreferencesState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -61,6 +67,14 @@ data class CalendarFilterState(
     val selectedCurrencies: Set<String> = emptySet()
 )
 
+data class NewsImpactFilterState(
+    val selectedMonthKey: String? = null, // "YYYY-MM" or null for full 1Y
+    val directionFilter: ImpactDirectionFilter = ImpactDirectionFilter.ALL,
+    val selectedCategory: EventCategory? = null,
+    val sortMode: ImpactSortMode = ImpactSortMode.NEWEST,
+    val searchQuery: String = ""
+)
+
 class AurumViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as AurumApplication).container
     private val repo = container.repository
@@ -84,6 +98,14 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
 
     val journalEntries: StateFlow<List<EventJournalEntry>> = repo.journalEntriesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val dailyBars: StateFlow<List<DailyMarketBar>> = repo.dailyBarsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val newsImpactRecords: StateFlow<List<NewsImpactRecord>> =
+        combine(events, dailyBars) { evList, bars ->
+            NewsImpactReasonEngine.buildRecords(evList, bars)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferencesState())
@@ -121,6 +143,15 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
     private val _nowEpochMs = MutableStateFlow(System.currentTimeMillis())
     val nowEpochMs: StateFlow<Long> = _nowEpochMs.asStateFlow()
 
+    private val _impactFilter = MutableStateFlow(NewsImpactFilterState())
+    val impactFilter: StateFlow<NewsImpactFilterState> = _impactFilter.asStateFlow()
+
+    private val _isSyncingFullYear = MutableStateFlow(false)
+    val isSyncingFullYear: StateFlow<Boolean> = _isSyncingFullYear.asStateFlow()
+
+    private val _fullYearSyncStatus = MutableStateFlow<String?>(null)
+    val fullYearSyncStatus: StateFlow<String?> = _fullYearSyncStatus.asStateFlow()
+
     init {
         viewModelScope.launch {
             repo.ensureSeeded()
@@ -152,6 +183,52 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
                 _isSyncing.value = false
             }
         }
+    }
+
+    fun syncFullYearImpacts() {
+        if (_isSyncingFullYear.value) return
+        viewModelScope.launch {
+            _isSyncingFullYear.value = true
+            _fullYearSyncStatus.value = "Preparing 1Y news & Gold/DXY sync…"
+            try {
+                val summary = repo.syncFullYearImpacts { msg ->
+                    _fullYearSyncStatus.value = msg
+                }
+                _lastSyncSummary.value = summary
+                _isOffline.value = summary.isOffline
+                _fullYearSyncStatus.value = summary.note
+            } finally {
+                _isSyncingFullYear.value = false
+            }
+        }
+    }
+
+    fun updateImpactMonth(monthKey: String?) {
+        _impactFilter.value = _impactFilter.value.copy(selectedMonthKey = monthKey)
+    }
+
+    fun updateImpactDirection(direction: ImpactDirectionFilter) {
+        _impactFilter.value = _impactFilter.value.copy(directionFilter = direction)
+    }
+
+    fun updateImpactCategory(category: EventCategory?) {
+        _impactFilter.value = _impactFilter.value.copy(selectedCategory = category)
+    }
+
+    fun updateImpactSort(sort: ImpactSortMode) {
+        _impactFilter.value = _impactFilter.value.copy(sortMode = sort)
+    }
+
+    fun updateImpactSearch(query: String) {
+        _impactFilter.value = _impactFilter.value.copy(searchQuery = query)
+    }
+
+    fun resetImpactFilters() {
+        _impactFilter.value = NewsImpactFilterState()
+    }
+
+    fun impactForEvent(event: EconomicEvent): NewsImpactRecord {
+        return NewsImpactReasonEngine.buildForEvent(event, events.value, dailyBars.value)
     }
 
     fun analyzeEvent(event: EconomicEvent): GoldImpactAnalysis {
@@ -208,7 +285,12 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateViewMode(mode: CalendarViewMode) {
-        _calendarFilter.value = _calendarFilter.value.copy(viewMode = mode)
+        val next = _calendarFilter.value.copy(viewMode = mode)
+        _calendarFilter.value = next
+        if (mode == CalendarViewMode.MONTHLY || mode == CalendarViewMode.ALL) {
+            val (from, to) = rangeFor(next.anchorDate, mode)
+            syncDateRangeIfNeeded(from, to)
+        }
     }
 
     fun shiftCalendarPeriod(delta: Int) {
@@ -237,7 +319,7 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
                 sun to sun.plusDays(6)
             }
             CalendarViewMode.MONTHLY -> anchor.withDayOfMonth(1) to anchor.withDayOfMonth(anchor.lengthOfMonth())
-            CalendarViewMode.ALL -> anchor.minusDays(7) to anchor.plusDays(21)
+            CalendarViewMode.ALL -> anchor.minusDays(30) to anchor.plusDays(180)
         }
     }
 

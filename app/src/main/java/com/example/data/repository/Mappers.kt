@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.local.DailyMarketBarEntity
 import com.example.data.local.EconomicEventEntity
 import com.example.data.local.EventJournalEntity
 import com.example.data.local.FedAnnouncementEntity
@@ -7,6 +8,7 @@ import com.example.data.local.HistoricalReleaseEntity
 import com.example.data.local.MarketQuoteEntity
 import com.example.data.local.ProviderSyncStatusEntity
 import com.example.domain.model.ApiProviderStatus
+import com.example.domain.model.DailyMarketBar
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventCategory
@@ -109,3 +111,18 @@ fun EventJournalEntity.toDomain(): EventJournalEntry = EventJournalEntry(
     takeawayNote = takeawayNote,
     updatedAtEpochMs = updatedAtEpochMs
 )
+
+fun DailyMarketBarEntity.toDomain(): DailyMarketBar = DailyMarketBar(
+    id = id,
+    symbol = symbol,
+    dateIso = dateIso,
+    open = open,
+    high = high,
+    low = low,
+    close = close,
+    dailyChange = dailyChange,
+    dailyChangePct = dailyChangePct,
+    source = source,
+    fetchedAtEpochMs = fetchedAtEpochMs
+)
+

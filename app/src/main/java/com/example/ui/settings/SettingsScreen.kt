@@ -86,7 +86,9 @@ fun SettingsScreen(
         providerStatuses.filter {
             it.name.contains("Biquote", ignoreCase = true) ||
                 it.name.contains("FairEconomy", ignoreCase = true) ||
-                it.name.contains("BLS", ignoreCase = true)
+                it.name.contains("BLS", ignoreCase = true) ||
+                it.name.contains("Gold 1Y", ignoreCase = true) ||
+                it.name.contains("DXY 1Y", ignoreCase = true)
         }
     }
 

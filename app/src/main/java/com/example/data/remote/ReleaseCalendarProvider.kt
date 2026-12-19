@@ -19,19 +19,20 @@ import java.time.temporal.TemporalAdjusters
  */
 object ReleaseCalendarProvider {
 
-    fun generateWindow(referenceDate: LocalDate = LocalDate.now(TimezoneUtils.NEW_YORK), syncEpochMs: Long = System.currentTimeMillis()): List<EconomicEventEntity> {
-        val months = listOf(
-            YearMonth.from(referenceDate).minusMonths(1),
-            YearMonth.from(referenceDate),
-            YearMonth.from(referenceDate).plusMonths(1)
-        )
+    fun generateWindow(
+        referenceDate: LocalDate = LocalDate.now(TimezoneUtils.NEW_YORK),
+        syncEpochMs: Long = System.currentTimeMillis(),
+        monthsAhead: Int = 12
+    ): List<EconomicEventEntity> {
+        val baseMonth = YearMonth.from(referenceDate)
+        val months = (-1..monthsAhead).map { baseMonth.plusMonths(it.toLong()) }
         val events = mutableListOf<EconomicEventEntity>()
         for (ym in months) {
             events.addAll(generateMonthlyEvents(ym, syncEpochMs))
         }
-        // Weekly Jobless Claims across -28 to +42 days
+        // Weekly Jobless Claims across -28 days through end of upcoming window
         var thursday = referenceDate.minusDays(28).with(TemporalAdjusters.nextOrSame(DayOfWeek.THURSDAY))
-        val end = referenceDate.plusDays(42)
+        val end = baseMonth.plusMonths(monthsAhead.toLong()).atEndOfMonth()
         while (!thursday.isAfter(end)) {
             events.add(
                 event(
@@ -479,7 +480,9 @@ object ReleaseCalendarProvider {
         observedUs10yReaction = null,
         observedRealYieldReaction = null,
         lastSyncedEpochMs = syncMs,
-        alertEnabled = impact == ImpactLevel.HIGH
+        alertEnabled = impact == ImpactLevel.HIGH,
+        timeMode = "exact",
+        eventType = "scheduled"
     )
 
     private fun adjustToBusinessDay(date: LocalDate): LocalDate = when (date.dayOfWeek) {
