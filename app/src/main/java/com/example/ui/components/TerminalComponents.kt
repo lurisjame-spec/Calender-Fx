@@ -46,6 +46,7 @@ import com.example.domain.model.GoldPressure
 import com.example.domain.model.ImpactLevel
 import com.example.ui.theme.AurumTheme
 import com.example.ui.theme.ImpactHigh
+import com.example.ui.theme.ImpactHoliday
 import com.example.ui.theme.ImpactLow
 import com.example.ui.theme.ImpactMedium
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -111,6 +112,7 @@ fun ImpactBars(impact: ImpactLevel, modifier: Modifier = Modifier) {
         ImpactLevel.HIGH -> ImpactHigh
         ImpactLevel.MEDIUM -> ImpactMedium
         ImpactLevel.LOW -> ImpactLow
+        ImpactLevel.HOLIDAY -> ImpactHoliday
     }
     val inactiveColor = AurumTheme.colors.borderSubtle
     val desc = "Impact ${impact.labelEn}"
@@ -131,6 +133,35 @@ fun ImpactBars(impact: ImpactLevel, modifier: Modifier = Modifier) {
                 .width(3.dp)
                 .height(13.dp)
                 .background(if (impact.rank >= 3) activeColor else inactiveColor, RoundedCornerShape(1.dp))
+        )
+    }
+}
+
+@Composable
+fun ImpactFolderBadge(impact: ImpactLevel, modifier: Modifier = Modifier) {
+    val bgColor = when (impact) {
+        ImpactLevel.HIGH -> ImpactHigh
+        ImpactLevel.MEDIUM -> ImpactMedium
+        ImpactLevel.LOW -> ImpactLow
+        ImpactLevel.HOLIDAY -> ImpactHoliday
+    }
+    val desc = "Impact ${impact.labelEn}"
+    Column(
+        modifier = modifier
+            .semantics { contentDescription = desc }
+            .width(15.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(7.dp)
+                .height(2.5.dp)
+                .background(bgColor, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+        )
+        Box(
+            modifier = Modifier
+                .width(15.dp)
+                .height(10.dp)
+                .background(bgColor, RoundedCornerShape(topEnd = 2.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
         )
     }
 }

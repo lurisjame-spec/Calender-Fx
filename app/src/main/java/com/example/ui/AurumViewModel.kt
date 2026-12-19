@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AurumApplication
+import com.example.core.time.TimezoneUtils
 import com.example.data.remote.ApiResult
 import com.example.data.remote.NetworkClient
 import com.example.data.repository.SyncSummary
@@ -33,6 +34,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
 
 sealed interface AiBriefUiState {
     data object Idle : AiBriefUiState
@@ -49,12 +53,12 @@ sealed interface ProxyTestUiState {
 }
 
 data class CalendarFilterState(
-    val viewMode: CalendarViewMode = CalendarViewMode.MONTHLY,
+    val viewMode: CalendarViewMode = CalendarViewMode.WEEKLY,
+    val anchorDate: LocalDate = LocalDate.now(TimezoneUtils.NEW_YORK),
     val searchQuery: String = "",
     val selectedCategory: EventCategory? = null,
-    val selectedImpact: ImpactLevel? = null,
-    val selectedCurrency: String = "USD",
-    val selectedCountry: String = "US"
+    val selectedImpacts: Set<ImpactLevel> = emptySet(),
+    val selectedCurrencies: Set<String> = emptySet()
 )
 
 class AurumViewModel(application: Application) : AndroidViewModel(application) {
@@ -207,6 +211,50 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
         _calendarFilter.value = _calendarFilter.value.copy(viewMode = mode)
     }
 
+    fun shiftCalendarPeriod(delta: Int) {
+        val current = _calendarFilter.value
+        val nextAnchor = when (current.viewMode) {
+            CalendarViewMode.DAILY -> current.anchorDate.plusDays(delta.toLong())
+            CalendarViewMode.WEEKLY -> current.anchorDate.plusWeeks(delta.toLong())
+            CalendarViewMode.MONTHLY -> current.anchorDate.plusMonths(delta.toLong())
+            CalendarViewMode.ALL -> current.anchorDate.plusWeeks(delta.toLong())
+        }
+        _calendarFilter.value = current.copy(anchorDate = nextAnchor)
+        val (from, to) = rangeFor(nextAnchor, current.viewMode)
+        syncDateRangeIfNeeded(from, to)
+    }
+
+    fun jumpToToday() {
+        val today = LocalDate.now(TimezoneUtils.resolveZoneId(preferences.value.timezone))
+        _calendarFilter.value = _calendarFilter.value.copy(anchorDate = today)
+    }
+
+    private fun rangeFor(anchor: LocalDate, mode: CalendarViewMode): Pair<LocalDate, LocalDate> {
+        return when (mode) {
+            CalendarViewMode.DAILY -> anchor.minusDays(1) to anchor.plusDays(1)
+            CalendarViewMode.WEEKLY -> {
+                val sun = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+                sun to sun.plusDays(6)
+            }
+            CalendarViewMode.MONTHLY -> anchor.withDayOfMonth(1) to anchor.withDayOfMonth(anchor.lengthOfMonth())
+            CalendarViewMode.ALL -> anchor.minusDays(7) to anchor.plusDays(21)
+        }
+    }
+
+    private fun syncDateRangeIfNeeded(from: LocalDate, to: LocalDate) {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val summary = repo.syncCalendarRange(from, to)
+                _lastSyncSummary.value = summary
+                _isOffline.value = summary.isOffline
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
     fun updateSearch(query: String) {
         _calendarFilter.value = _calendarFilter.value.copy(searchQuery = query)
     }
@@ -215,12 +263,33 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
         _calendarFilter.value = _calendarFilter.value.copy(selectedCategory = category)
     }
 
-    fun updateImpactFilter(impact: ImpactLevel?) {
-        _calendarFilter.value = _calendarFilter.value.copy(selectedImpact = impact)
+    fun toggleImpactFilter(impact: ImpactLevel) {
+        val cur = _calendarFilter.value.selectedImpacts
+        val next = if (impact in cur) cur - impact else cur + impact
+        _calendarFilter.value = _calendarFilter.value.copy(selectedImpacts = next)
+    }
+
+    fun setImpactFilters(impacts: Set<ImpactLevel>) {
+        _calendarFilter.value = _calendarFilter.value.copy(selectedImpacts = impacts)
+    }
+
+    fun toggleCurrencyFilter(currency: String) {
+        val code = currency.uppercase()
+        val cur = _calendarFilter.value.selectedCurrencies
+        val next = if (code in cur) cur - code else cur + code
+        _calendarFilter.value = _calendarFilter.value.copy(selectedCurrencies = next)
+    }
+
+    fun setCurrencyFilters(currencies: Set<String>) {
+        _calendarFilter.value = _calendarFilter.value.copy(selectedCurrencies = currencies.map { it.uppercase() }.toSet())
     }
 
     fun resetFilters() {
-        _calendarFilter.value = CalendarFilterState(viewMode = _calendarFilter.value.viewMode)
+        val cur = _calendarFilter.value
+        _calendarFilter.value = CalendarFilterState(
+            viewMode = cur.viewMode,
+            anchorDate = cur.anchorDate
+        )
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -238,7 +307,7 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
     fun setDefaultImpact(impact: ImpactLevel) {
         viewModelScope.launch {
             prefsRepo.setDefaultImpact(impact)
-            _calendarFilter.value = _calendarFilter.value.copy(selectedImpact = impact)
+            _calendarFilter.value = _calendarFilter.value.copy(selectedImpacts = setOf(impact))
         }
     }
 

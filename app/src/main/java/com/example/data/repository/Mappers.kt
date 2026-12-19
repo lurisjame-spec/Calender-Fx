@@ -41,7 +41,9 @@ fun EconomicEventEntity.toDomain(): EconomicEvent = EconomicEvent(
     observedUs10yReaction = observedUs10yReaction,
     observedRealYieldReaction = observedRealYieldReaction,
     lastSyncedEpochMs = lastSyncedEpochMs,
-    alertEnabled = alertEnabled
+    alertEnabled = alertEnabled,
+    timeMode = timeMode,
+    eventType = eventType
 )
 
 fun MarketQuoteEntity.toDomain(): MarketQuote = MarketQuote(

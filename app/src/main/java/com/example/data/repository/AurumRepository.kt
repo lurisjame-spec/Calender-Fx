@@ -11,8 +11,10 @@ import com.example.data.local.ProviderSyncStatusEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.ApiResult
 import com.example.data.remote.BeaApiService
+import com.example.data.remote.BiquoteCalendarService
 import com.example.data.remote.BlsApiService
 import com.example.data.remote.BlsObservation
+import com.example.data.remote.FairEconomyCalendarService
 import com.example.data.remote.FedRssService
 import com.example.data.remote.FredApiService
 import com.example.data.remote.MarketProxyService
@@ -44,13 +46,17 @@ data class SyncSummary(
     val unconfiguredSources: Int,
     val isOffline: Boolean,
     val timestampEpochMs: Long,
-    val note: String
+    val note: String,
+    val liveCalendarSource: String? = null,
+    val liveEventCount: Int = 0
 )
 
 class AurumRepository(
     private val context: Context,
     private val database: AurumDatabase,
     private val preferences: UserPreferencesRepository,
+    private val biquoteCalendarService: BiquoteCalendarService,
+    private val fairEconomyCalendarService: FairEconomyCalendarService,
     private val treasuryService: TreasuryFeedService,
     private val fedRssService: FedRssService,
     private val blsService: BlsApiService,
@@ -135,31 +141,38 @@ class AurumRepository(
         }
     }
 
+    suspend fun syncCalendarRange(fromDate: LocalDate, toDate: LocalDate): SyncSummary = syncMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!NetworkClient.isNetworkAvailable(context)) {
+            return@withLock SyncSummary(
+                succeededSources = 0,
+                failedSources = 0,
+                unconfiguredSources = 0,
+                isOffline = true,
+                timestampEpochMs = now,
+                note = "Offline — displaying locally cached calendar."
+            )
+        }
+        val (liveSource, liveCount, errMsg) = syncMultiCurrencyCalendar(fromDate, toDate, mutableListOf())
+        if (liveCount > 0) {
+            preferences.setLastFullSync(now)
+        }
+        SyncSummary(
+            succeededSources = if (liveCount > 0) 1 else 0,
+            failedSources = if (liveCount == 0 && errMsg != null) 1 else 0,
+            unconfiguredSources = 0,
+            isOffline = false,
+            timestampEpochMs = now,
+            note = if (liveCount > 0) "$liveCount events · $liveSource" else (errMsg ?: "No events returned for selected range"),
+            liveCalendarSource = liveSource,
+            liveEventCount = liveCount
+        )
+    }
+
     suspend fun synchronizeAll(): SyncSummary = syncMutex.withLock {
         val now = System.currentTimeMillis()
         val prefs = preferences.preferencesFlow.first()
         ensureSeeded()
-
-        // Always refresh upcoming recurring calendar schedule while preserving user alert flags & verified values
-        val existingById = database.eventDao().getAllOnce().associateBy { it.id }
-        val schedule = ReleaseCalendarProvider.generateWindow(syncEpochMs = now).map { fresh ->
-            val prior = existingById[fresh.id]
-            if (prior != null) {
-                fresh.copy(
-                    actualValue = prior.actualValue,
-                    forecastValue = prior.forecastValue,
-                    previousValue = prior.previousValue,
-                    previousRevisedValue = prior.previousRevisedValue,
-                    isLiveVerified = prior.isLiveVerified,
-                    observedXauReaction = prior.observedXauReaction,
-                    observedDxyReaction = prior.observedDxyReaction,
-                    observedUs10yReaction = prior.observedUs10yReaction,
-                    observedRealYieldReaction = prior.observedRealYieldReaction,
-                    alertEnabled = prior.alertEnabled
-                )
-            } else fresh
-        }
-        database.eventDao().upsertAll(schedule)
 
         if (!NetworkClient.isNetworkAvailable(context)) {
             markCachedFreshness()
@@ -178,6 +191,29 @@ class AurumRepository(
         var unconf = 0
         val statusEntities = mutableListOf<ProviderSyncStatusEntity>()
         val updatedQuotes = database.marketDao().getAllOnce().associateBy { it.symbol }.toMutableMap()
+
+        // 0. PRIMARY: Live Multi-Currency Economic Calendar (Biquote REST API -> FairEconomy Weekly JSON fallback)
+        val today = LocalDate.now(ZoneOffset.UTC)
+        val (liveCalSource, liveCalCount, _) = syncMultiCurrencyCalendar(
+            fromDate = today.minusDays(7),
+            toDate = today.plusDays(21),
+            statusEntities = statusEntities
+        )
+        if (liveCalCount > 0) {
+            ok++
+        } else {
+            fail++
+            // Keep baseline recurring schedule populated if neither live calendar responded
+            val existingById = database.eventDao().getAllOnce().associateBy { it.id }
+            val hasAnyLive = existingById.values.any { it.isLiveVerified && (it.id.startsWith("BQ_") || it.id.startsWith("FF_")) }
+            if (!hasAnyLive) {
+                val schedule = ReleaseCalendarProvider.generateWindow(syncEpochMs = now).map { fresh ->
+                    val prior = existingById[fresh.id]
+                    if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled, actualValue = prior.actualValue, previousValue = prior.previousValue, isLiveVerified = prior.isLiveVerified) else fresh
+                }
+                database.eventDao().upsertAll(schedule)
+            }
+        }
 
         // 1. U.S. Treasury Yield Curve (KEYLESS LIVE)
         when (val res = treasuryService.fetchLatestYields()) {
@@ -626,8 +662,114 @@ class AurumRepository(
             unconfiguredSources = unconf,
             isOffline = false,
             timestampEpochMs = now,
-            note = "$ok live · $fail failed · $unconf unconfigured"
+            note = if (liveCalCount > 0) "$liveCalCount live events · $liveCalSource" else "$ok live · $fail failed · $unconf unconfigured",
+            liveCalendarSource = liveCalSource,
+            liveEventCount = liveCalCount
         )
+    }
+
+    /**
+     * Fetches full multi-currency economic calendar data from Biquote API first (includes Actual,
+     * Forecast, Previous, Revised, and timeMode). Falls back to FairEconomy weekly JSON if Biquote
+     * fails or returns empty. Preserves user alert toggles on matching IDs.
+     */
+    private suspend fun syncMultiCurrencyCalendar(
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        statusEntities: MutableList<ProviderSyncStatusEntity>
+    ): Triple<String?, Int, String?> {
+        val existingById = database.eventDao().getAllOnce().associateBy { it.id }
+
+        when (val bqRes = biquoteCalendarService.fetchCalendarRange(fromDate, toDate)) {
+            is ApiResult.Success -> {
+                if (bqRes.data.isNotEmpty()) {
+                    val merged = bqRes.data.map { fresh ->
+                        val prior = existingById[fresh.id]
+                        if (prior != null) fresh.copy(alertEnabled = prior.alertEnabled) else fresh
+                    }
+                    // Replace stale unverified recurring placeholders once real live multi-currency feed lands
+                    database.eventDao().purgeStaleScheduled(Long.MAX_VALUE)
+                    database.eventDao().upsertAll(merged)
+                    statusEntities.add(
+                        ProviderSyncStatusEntity(
+                            providerName = BiquoteCalendarService.SOURCE_NAME,
+                            role = "Full Multi-Currency FX Calendar (Actual, Fcst, Prev, Rev)",
+                            requiresKey = false,
+                            isConfigured = true,
+                            lastSyncEpochMs = bqRes.fetchedAtMs,
+                            lastError = null,
+                            endpointSummary = "biquote.io/api/calendar (${merged.size} events)"
+                        )
+                    )
+                    return Triple(BiquoteCalendarService.SOURCE_NAME, merged.size, null)
+                }
+            }
+            is ApiResult.Error -> {
+                statusEntities.add(
+                    ProviderSyncStatusEntity(
+                        providerName = BiquoteCalendarService.SOURCE_NAME,
+                        role = "Full Multi-Currency FX Calendar (Actual, Fcst, Prev, Rev)",
+                        requiresKey = false,
+                        isConfigured = true,
+                        lastSyncEpochMs = null,
+                        lastError = bqRes.message,
+                        endpointSummary = "biquote.io/api/calendar"
+                    )
+                )
+            }
+            is ApiResult.NotConfigured -> Unit
+        }
+
+        // Fallback: FairEconomy public weekly JSON feed (rate-limit protected)
+        val combinedFallback = mutableListOf<EconomicEventEntity>()
+        var lastErr: String? = null
+        var fetchedAt = System.currentTimeMillis()
+        when (val ffThis = fairEconomyCalendarService.fetchThisWeek()) {
+            is ApiResult.Success -> {
+                combinedFallback.addAll(ffThis.data)
+                fetchedAt = ffThis.fetchedAtMs
+            }
+            is ApiResult.Error -> lastErr = ffThis.message
+            is ApiResult.NotConfigured -> Unit
+        }
+        if (combinedFallback.isNotEmpty()) {
+            val merged = combinedFallback.map { fresh ->
+                val prior = existingById[fresh.id]
+                if (prior != null) {
+                    fresh.copy(
+                        alertEnabled = prior.alertEnabled,
+                        actualValue = fresh.actualValue ?: prior.actualValue
+                    )
+                } else fresh
+            }
+            database.eventDao().purgeStaleScheduled(Long.MAX_VALUE)
+            database.eventDao().upsertAll(merged)
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = FairEconomyCalendarService.SOURCE_NAME,
+                    role = "Weekly Multi-Currency FX Calendar Fallback",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = fetchedAt,
+                    lastError = null,
+                    endpointSummary = "nfs.faireconomy.media (${merged.size} events)"
+                )
+            )
+            return Triple(FairEconomyCalendarService.SOURCE_NAME, merged.size, null)
+        } else if (lastErr != null) {
+            statusEntities.add(
+                ProviderSyncStatusEntity(
+                    providerName = FairEconomyCalendarService.SOURCE_NAME,
+                    role = "Weekly Multi-Currency FX Calendar Fallback",
+                    requiresKey = false,
+                    isConfigured = true,
+                    lastSyncEpochMs = null,
+                    lastError = lastErr,
+                    endpointSummary = "nfs.faireconomy.media (5-min cooldown)"
+                )
+            )
+        }
+        return Triple(null, 0, lastErr ?: "Live calendar feeds unavailable")
     }
 
     private suspend fun mergeBlsDataIntoRoom(

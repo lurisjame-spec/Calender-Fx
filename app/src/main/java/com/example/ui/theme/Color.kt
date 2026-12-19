@@ -34,10 +34,11 @@ val SignalLiveBg = Color(0xFF0D2828)
 val SignalNeutral = Color(0xFF7D8696)
 val SignalNeutralBg = Color(0xFF1A1E26)
 
-// Impact Severity Colors
-val ImpactHigh = Color(0xFFE05A5A)
-val ImpactMedium = Color(0xFFE6A93C)
-val ImpactLow = Color(0xFF6B7382)
+// Impact Severity Colors (Forex Factory folder semantics)
+val ImpactHigh = Color(0xFFEF4444)
+val ImpactMedium = Color(0xFFF97316)
+val ImpactLow = Color(0xFFEAB308)
+val ImpactHoliday = Color(0xFF6B7382)
 
 // Optional Light Institutional Theme
 val LightBg = Color(0xFFF6F5F1)

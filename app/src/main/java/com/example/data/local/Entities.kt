@@ -29,7 +29,9 @@ data class EconomicEventEntity(
     val observedUs10yReaction: String?,
     val observedRealYieldReaction: String?,
     val lastSyncedEpochMs: Long,
-    val alertEnabled: Boolean = false
+    val alertEnabled: Boolean = false,
+    val timeMode: String = "exact",
+    val eventType: String = "indicator"
 )
 
 @Entity(tableName = "market_quotes")

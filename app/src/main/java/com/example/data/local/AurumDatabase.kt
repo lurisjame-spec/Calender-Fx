@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotificationLogEntity::class,
         EventJournalEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AurumDatabase : RoomDatabase() {
@@ -52,6 +52,13 @@ abstract class AurumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `economic_events` ADD COLUMN `timeMode` TEXT NOT NULL DEFAULT 'exact'")
+                db.execSQL("ALTER TABLE `economic_events` ADD COLUMN `eventType` TEXT NOT NULL DEFAULT 'indicator'")
+            }
+        }
+
         fun getInstance(context: Context): AurumDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -59,7 +66,7 @@ abstract class AurumDatabase : RoomDatabase() {
                     AurumDatabase::class.java,
                     "aurum_intelligence.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

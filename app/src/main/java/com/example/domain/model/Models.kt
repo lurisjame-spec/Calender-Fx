@@ -12,7 +12,8 @@ enum class EventCategory(val labelEn: String, val labelMy: String) {
 enum class ImpactLevel(val rank: Int, val labelEn: String, val labelMy: String) {
     HIGH(3, "HIGH", "အကျိုးသက်ရောက်မှုမြင့်"),
     MEDIUM(2, "MED", "အလယ်အလတ်"),
-    LOW(1, "LOW", "နိမ့်")
+    LOW(1, "LOW", "နိမ့်"),
+    HOLIDAY(0, "HOL", "အားလပ်ရက်")
 }
 
 enum class GoldPressure(val labelEn: String, val labelMy: String) {
@@ -23,7 +24,7 @@ enum class GoldPressure(val labelEn: String, val labelMy: String) {
 }
 
 enum class CalendarViewMode {
-    DAILY, WEEKLY, MONTHLY
+    DAILY, WEEKLY, MONTHLY, ALL
 }
 
 enum class AppLanguage(val code: String, val label: String) {
@@ -83,7 +84,9 @@ data class EconomicEvent(
     val observedUs10yReaction: String?,
     val observedRealYieldReaction: String?,
     val lastSyncedEpochMs: Long,
-    val alertEnabled: Boolean = false
+    val alertEnabled: Boolean = false,
+    val timeMode: String = "exact",
+    val eventType: String = "indicator"
 )
 
 data class MarketQuote(
