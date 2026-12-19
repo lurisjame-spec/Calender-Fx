@@ -1,13 +1,20 @@
 package com.example
 
 import android.app.Application
+import android.util.Log
+import androidx.work.Configuration
 import com.example.app.AppContainer
 import com.example.data.sync.AlertScheduler
 import com.example.notifications.NotificationHelper
 
-class AurumApplication : Application() {
+class AurumApplication : Application(), Configuration.Provider {
     lateinit var container: AppContainer
         private set
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setMinimumLoggingLevel(Log.INFO)
+            .build()
 
     override fun onCreate() {
         super.onCreate()

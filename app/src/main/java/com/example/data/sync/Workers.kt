@@ -80,13 +80,18 @@ object AlertScheduler {
     private const val PERIODIC_SYNC_WORK = "aurum_periodic_sync"
 
     fun configurePeriodicSync(context: Context, intervalHours: Int) {
+        val wm = try {
+            WorkManager.getInstance(context)
+        } catch (_: IllegalStateException) {
+            return
+        }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val request = PeriodicWorkRequestBuilder<SyncWorker>(intervalHours.toLong().coerceAtLeast(1L), TimeUnit.HOURS)
             .setConstraints(constraints)
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        wm.enqueueUniquePeriodicWork(
             PERIODIC_SYNC_WORK,
             ExistingPeriodicWorkPolicy.UPDATE,
             request
@@ -98,9 +103,13 @@ object AlertScheduler {
         events: List<EconomicEvent>,
         prefs: UserPreferencesState
     ) {
+        val wm = try {
+            WorkManager.getInstance(context)
+        } catch (_: IllegalStateException) {
+            return
+        }
         val now = System.currentTimeMillis()
         val maxLookahead = now + TimeUnit.DAYS.toMillis(7)
-        val wm = WorkManager.getInstance(context)
 
         val offsets = buildList {
             if (prefs.alert60m) add(60L to "PRE_60M")

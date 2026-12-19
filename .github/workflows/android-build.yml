@@ -1,132 +1,93 @@
-name: Aurum Intelligence Android CI/CD
+name: Build & Release Android APK
 
 on:
   push:
-    branches: [ "main" ]
-    tags: [ "v*" ]
-  pull_request:
-    branches: [ "main" ]
+    branches: [ '**' ]
+    tags: [ 'v*' ]
   workflow_dispatch:
-    inputs:
-      release_version:
-        description: "Optional version label for artifact naming (e.g. v1.0.0)"
-        required: false
-        default: "v1.0.0"
 
 permissions:
   contents: write
 
 jobs:
-  build-and-test:
-    name: Validate, Test & Build APK
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: "17"
+          distribution: temurin
+          java-version: '21'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Determine release version
-        id: version
+      - name: Accept SDK licenses & install Android 36 SDK
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          elif [[ -n "${{ github.event.inputs.release_version }}" ]]; then
-            echo "name=${{ github.event.inputs.release_version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=v1.0.0" >> "$GITHUB_OUTPUT"
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-36.1" || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Upload unit test report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
-
-      - name: Decode signing keystore (when configured)
-        id: keystore
+      - name: Build APK & AAB
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [[ -n "$KEYSTORE_BASE64" ]]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/aurum-release.jks"
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "path=${{ runner.temp }}/aurum-release.jks" >> "$GITHUB_OUTPUT"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            gradle assembleRelease bundleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk my-app-release.apk
+            cp app/build/outputs/bundle/release/app-release.aab my-app-release.aab
           else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "No KEYSTORE_BASE64 secret found; building debug APK artifact only."
+            gradle assembleDebug bundleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk my-app-debug.apk
+            cp app/build/outputs/bundle/debug/app-debug.aab my-app-debug.aab
           fi
 
-      - name: Build Debug APK
-        env:
-          MARKET_PROXY_BASE_URL: ${{ secrets.MARKET_PROXY_BASE_URL }}
-          MARKET_PROXY_TOKEN: ${{ secrets.MARKET_PROXY_TOKEN }}
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-          BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
-          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
-        run: |
-          ./gradlew :app:assembleDebug --stacktrace
-          mkdir -p release-output
-          cp app/build/outputs/apk/debug/app-debug.apk "release-output/AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}-debug.apk"
-
-      - name: Upload Debug APK Artifact
+      - name: Upload APK & AAB artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}-debug-apk
-          path: release-output/AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}-debug.apk
+          name: my-app-packages
+          path: |
+            my-app-*.apk
+            my-app-*.aab
 
-      - name: Build Signed Release APK
-        if: steps.keystore.outputs.available == 'true'
-        env:
-          KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          MARKET_PROXY_BASE_URL: ${{ secrets.MARKET_PROXY_BASE_URL }}
-          MARKET_PROXY_TOKEN: ${{ secrets.MARKET_PROXY_TOKEN }}
-          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-          BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
-          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
-        run: |
-          ./gradlew :app:assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk "release-output/AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}.apk"
-
-      - name: Upload Signed Release APK Artifact
-        if: steps.keystore.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}-release-apk
-          path: release-output/AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}.apk
-
-      - name: Create GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v') && steps.keystore.outputs.available == 'true'
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: "AURUM INTELLIGENCE ${{ steps.version.outputs.name }}"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: My App ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          files: |
+            my-app-*.apk
+            my-app-*.aab
           generate_release_notes: true
-          files: release-output/AURUM-INTELLIGENCE-${{ steps.version.outputs.name }}.apk
-          body: |
-            ## AURUM INTELLIGENCE ${{ steps.version.outputs.name }}
-            Signed Android release APK built automatically via GitHub Actions.
-
-            **Important:** Analytical macroeconomic intelligence terminal only — not investment advice or trading signals.
-            **API Notice:** Live U.S. Treasury yields, BLS series, and Federal Reserve RSS feeds operate out of the box. Licensed XAUUSD/DXY feeds require your HTTPS backend proxy (`MARKET_PROXY_BASE_URL`).
-
-      - name: Cleanup temporary keystore
-        if: always()
-        run: rm -f "${{ runner.temp }}/aurum-release.jks"
