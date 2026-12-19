@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AurumApplication
+import com.example.data.remote.ApiResult
 import com.example.data.remote.NetworkClient
 import com.example.data.repository.SyncSummary
 import com.example.data.sync.AlertScheduler
@@ -17,6 +18,7 @@ import com.example.domain.model.AppTimezone
 import com.example.domain.model.CalendarViewMode
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventCategory
+import com.example.domain.model.EventJournalEntry
 import com.example.domain.model.FedAnnouncement
 import com.example.domain.model.GoldImpactAnalysis
 import com.example.domain.model.HistoricalRelease
@@ -37,6 +39,13 @@ sealed interface AiBriefUiState {
     data object Loading : AiBriefUiState
     data class Success(val brief: AiMacroBrief) : AiBriefUiState
     data class Error(val message: String) : AiBriefUiState
+}
+
+sealed interface ProxyTestUiState {
+    data object Idle : ProxyTestUiState
+    data object Testing : ProxyTestUiState
+    data class Success(val message: String) : ProxyTestUiState
+    data class Error(val message: String) : ProxyTestUiState
 }
 
 data class CalendarFilterState(
@@ -69,11 +78,17 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
     val providerStatuses: StateFlow<List<ApiProviderStatus>> = repo.providerStatusesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val journalEntries: StateFlow<List<EventJournalEntry>> = repo.journalEntriesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferencesState())
 
     val lastFullSyncMs: StateFlow<Long?> = prefsRepo.lastFullSyncFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _proxyTestState = MutableStateFlow<ProxyTestUiState>(ProxyTestUiState.Idle)
+    val proxyTestState: StateFlow<ProxyTestUiState> = _proxyTestState.asStateFlow()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -239,6 +254,76 @@ class AurumViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setSyncIntervalHours(hours)
             AlertScheduler.configurePeriodicSync(context, hours)
+        }
+    }
+
+    fun setSurpriseThreshold(threshold: Double) {
+        viewModelScope.launch {
+            prefsRepo.setSurpriseThresholdPct(threshold)
+        }
+    }
+
+    fun saveCustomProxyBaseUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        if (cleaned.isNotEmpty() && !cleaned.startsWith("https://")) {
+            _proxyTestState.value = ProxyTestUiState.Error("Proxy URL must start with https://")
+            return
+        }
+        viewModelScope.launch {
+            prefsRepo.setCustomProxyBaseUrl(cleaned)
+            _proxyTestState.value = if (cleaned.isEmpty()) {
+                ProxyTestUiState.Idle
+            } else {
+                ProxyTestUiState.Success("Saved proxy endpoint. Tap Test Connection or Sync.")
+            }
+        }
+    }
+
+    fun testProxyConnection(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        if (cleaned.isNotEmpty() && !cleaned.startsWith("https://")) {
+            _proxyTestState.value = ProxyTestUiState.Error("Proxy URL must start with https://")
+            return
+        }
+        if (_proxyTestState.value is ProxyTestUiState.Testing) return
+        _proxyTestState.value = ProxyTestUiState.Testing
+        viewModelScope.launch {
+            _proxyTestState.value = when (val res = repo.testMarketProxy(cleaned)) {
+                is ApiResult.Success -> ProxyTestUiState.Success(res.data)
+                is ApiResult.NotConfigured -> ProxyTestUiState.Error(res.guide)
+                is ApiResult.Error -> ProxyTestUiState.Error(res.message)
+            }
+        }
+    }
+
+    fun clearProxyTestState() {
+        _proxyTestState.value = ProxyTestUiState.Idle
+    }
+
+    fun saveJournalEntry(
+        event: EconomicEvent,
+        reactionTag: String,
+        spreadSlippageNote: String,
+        takeawayNote: String
+    ) {
+        viewModelScope.launch {
+            repo.saveJournalEntry(
+                EventJournalEntry(
+                    eventId = event.id,
+                    eventTitle = event.title,
+                    seriesCode = event.seriesCode,
+                    observedReactionTag = reactionTag.trim(),
+                    spreadSlippageNote = spreadSlippageNote.trim(),
+                    takeawayNote = takeawayNote.trim(),
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun deleteJournalEntry(eventId: String) {
+        viewModelScope.launch {
+            repo.deleteJournalEntry(eventId)
         }
     }
 }

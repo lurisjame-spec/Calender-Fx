@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.local.AurumDatabase
 import com.example.data.local.EconomicEventEntity
+import com.example.data.local.EventJournalEntity
 import com.example.data.local.FedAnnouncementEntity
 import com.example.data.local.HistoricalReleaseEntity
 import com.example.data.local.MarketQuoteEntity
@@ -18,13 +19,18 @@ import com.example.data.remote.MarketProxyService
 import com.example.data.remote.NetworkClient
 import com.example.data.remote.ReleaseCalendarProvider
 import com.example.data.remote.TreasuryFeedService
+import com.example.domain.intelligence.MacroSurpriseDetector
 import com.example.domain.model.ApiProviderStatus
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
+import com.example.domain.model.EventJournalEntry
 import com.example.domain.model.FedAnnouncement
 import com.example.domain.model.HistoricalRelease
+import com.example.domain.model.ImpactLevel
 import com.example.domain.model.MarketQuote
+import com.example.notifications.NotificationHelper
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,11 +75,48 @@ class AurumRepository(
     val providerStatusesFlow: Flow<List<ApiProviderStatus>> =
         database.providerSyncDao().observeAll().map { list -> list.map { it.toDomain() } }
 
+    val journalEntriesFlow: Flow<List<EventJournalEntry>> =
+        database.journalDao().observeAll().map { list -> list.map { it.toDomain() } }
+
     fun observeEvent(id: String): Flow<EconomicEvent?> =
         database.eventDao().observeById(id).map { it?.toDomain() }
 
     suspend fun setEventAlert(eventId: String, enabled: Boolean) {
         database.eventDao().setAlertEnabled(eventId, enabled)
+    }
+
+    suspend fun saveJournalEntry(entry: EventJournalEntry) {
+        database.journalDao().upsert(
+            EventJournalEntity(
+                eventId = entry.eventId,
+                eventTitle = entry.eventTitle,
+                seriesCode = entry.seriesCode,
+                observedReactionTag = entry.observedReactionTag,
+                spreadSlippageNote = entry.spreadSlippageNote,
+                takeawayNote = entry.takeawayNote,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteJournalEntry(eventId: String) {
+        database.journalDao().deleteByEventId(eventId)
+    }
+
+    suspend fun testMarketProxy(overrideUrl: String): ApiResult<String> {
+        return when (val res = marketProxyService.fetchGoldAndDxy(overrideUrl)) {
+            is ApiResult.Success -> {
+                val snap = res.data
+                val summary = buildString {
+                    append("Connected (${snap.providerAttribution})")
+                    snap.xauUsdPrice?.let { append(String.format(Locale.US, " · XAU $%.2f", it)) }
+                    snap.dxyPrice?.let { append(String.format(Locale.US, " · DXY %.2f", it)) }
+                }
+                ApiResult.Success(summary, res.source)
+            }
+            is ApiResult.NotConfigured -> res
+            is ApiResult.Error -> res
+        }
     }
 
     /**
@@ -94,6 +137,7 @@ class AurumRepository(
 
     suspend fun synchronizeAll(): SyncSummary = syncMutex.withLock {
         val now = System.currentTimeMillis()
+        val prefs = preferences.preferencesFlow.first()
         ensureSeeded()
 
         // Always refresh upcoming recurring calendar schedule while preserving user alert flags & verified values
@@ -122,7 +166,7 @@ class AurumRepository(
             return@withLock SyncSummary(
                 succeededSources = 0,
                 failedSources = 0,
-                unconfiguredSources = countUnconfigured(),
+                unconfiguredSources = countUnconfigured(prefs.customProxyBaseUrl),
                 isOffline = true,
                 timestampEpochMs = now,
                 note = "Offline — displaying locally cached data."
@@ -309,6 +353,51 @@ class AurumRepository(
                         configurationHint = null
                     )
                 }
+                // Also fetch 10Y Breakeven Inflation (T10YIE) and Fed Funds Upper Target (DFEDTARU)
+                when (val beRes = fredService.fetchSeries(FredApiService.SERIES_BREAKEVEN_10Y, limit = 2)) {
+                    is ApiResult.Success -> {
+                        val bLatest = beRes.data.firstOrNull()
+                        val bPrev = beRes.data.getOrNull(1)
+                        if (bLatest != null) {
+                            updatedQuotes["T10YIE"] = MarketQuoteEntity(
+                                symbol = "T10YIE",
+                                displayName = "US 10Y Breakeven Inflation",
+                                value = bLatest.value,
+                                unitSuffix = "%",
+                                dailyChange = diff(bLatest.value, bPrev?.value),
+                                dailyChangePercent = pctDiff(bLatest.value, bPrev?.value),
+                                source = "FRED T10YIE",
+                                observationDate = bLatest.date,
+                                lastUpdatedEpochMs = beRes.fetchedAtMs,
+                                freshnessName = DataFreshness.LIVE.name,
+                                configurationHint = null
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+                when (val ffRes = fredService.fetchSeries(FredApiService.SERIES_FED_FUNDS_UPPER, limit = 2)) {
+                    is ApiResult.Success -> {
+                        val fLatest = ffRes.data.firstOrNull()
+                        val fPrev = ffRes.data.getOrNull(1)
+                        if (fLatest != null) {
+                            updatedQuotes["DFEDTARU"] = MarketQuoteEntity(
+                                symbol = "DFEDTARU",
+                                displayName = "Fed Funds Upper Target",
+                                value = fLatest.value,
+                                unitSuffix = "%",
+                                dailyChange = diff(fLatest.value, fPrev?.value),
+                                dailyChangePercent = pctDiff(fLatest.value, fPrev?.value),
+                                source = "FRED DFEDTARU",
+                                observationDate = fLatest.date,
+                                lastUpdatedEpochMs = ffRes.fetchedAtMs,
+                                freshnessName = DataFreshness.LIVE.name,
+                                configurationHint = null
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
                 statusEntities.add(
                     ProviderSyncStatusEntity(
                         providerName = "FRED API",
@@ -397,8 +486,8 @@ class AurumRepository(
             }
         }
 
-        // 6. Optional Licensed Market Data Proxy (XAUUSD & DXY)
-        when (val res = marketProxyService.fetchGoldAndDxy()) {
+        // 6. Optional Licensed Market Data Proxy (XAUUSD, DXY & optional macro series)
+        when (val res = marketProxyService.fetchGoldAndDxy(prefs.customProxyBaseUrl)) {
             is ApiResult.Success -> {
                 ok++
                 val snap = res.data
@@ -432,6 +521,36 @@ class AurumRepository(
                         configurationHint = null
                     )
                 }
+                snap.breakeven10y?.let {
+                    updatedQuotes["T10YIE"] = MarketQuoteEntity(
+                        symbol = "T10YIE",
+                        displayName = "US 10Y Breakeven Inflation",
+                        value = it,
+                        unitSuffix = "%",
+                        dailyChange = null,
+                        dailyChangePercent = null,
+                        source = "${snap.providerAttribution} (T10YIE)",
+                        observationDate = LocalDate.now().toString(),
+                        lastUpdatedEpochMs = snap.timestampEpochMs,
+                        freshnessName = DataFreshness.LIVE.name,
+                        configurationHint = null
+                    )
+                }
+                snap.fedFundsUpper?.let {
+                    updatedQuotes["DFEDTARU"] = MarketQuoteEntity(
+                        symbol = "DFEDTARU",
+                        displayName = "Fed Funds Upper Target",
+                        value = it,
+                        unitSuffix = "%",
+                        dailyChange = null,
+                        dailyChangePercent = null,
+                        source = "${snap.providerAttribution} (DFEDTARU)",
+                        observationDate = LocalDate.now().toString(),
+                        lastUpdatedEpochMs = snap.timestampEpochMs,
+                        freshnessName = DataFreshness.LIVE.name,
+                        configurationHint = null
+                    )
+                }
                 statusEntities.add(
                     ProviderSyncStatusEntity(
                         providerName = "Market Data Proxy",
@@ -440,7 +559,7 @@ class AurumRepository(
                         isConfigured = true,
                         lastSyncEpochMs = res.fetchedAtMs,
                         lastError = null,
-                        endpointSummary = "Configured HTTPS backend proxy"
+                        endpointSummary = marketProxyService.resolveBaseUrl(prefs.customProxyBaseUrl)
                     )
                 )
             }
@@ -478,6 +597,27 @@ class AurumRepository(
         database.providerSyncDao().upsertAll(statusEntities)
         if (ok > 0) {
             preferences.setLastFullSync(now)
+        }
+
+        // Evaluate Macro Surprise Alerts on verified high-impact events
+        if (prefs.alertMacroSurprise) {
+            val verifiedEvents = database.eventDao().getAllOnce()
+                .map { it.toDomain() }
+                .filter { it.isLiveVerified && it.impact == ImpactLevel.HIGH && it.actualValue != null }
+            for (ev in verifiedEvents) {
+                val surprise = MacroSurpriseDetector.evaluate(ev, prefs.surpriseThresholdPct)
+                if (surprise != null && surprise.isSignificantAlert) {
+                    NotificationHelper.sendDeduplicatedAlert(
+                        context = context,
+                        database = database,
+                        eventId = ev.id,
+                        triggerType = "SURPRISE_${ev.actualValue}",
+                        title = "Macro Surprise: ${ev.title} (${surprise.badgeText})",
+                        body = "Actual ${ev.actualValue} ${ev.unit} (${surprise.basisLabel}) · Review Real Yield & XAUUSD reaction.",
+                        channelId = NotificationHelper.CHANNEL_RELEASES
+                    )
+                }
+            }
         }
 
         SyncSummary(
@@ -563,11 +703,11 @@ class AurumRepository(
         database.marketDao().upsertAll(updated)
     }
 
-    private fun countUnconfigured(): Int {
+    private fun countUnconfigured(customProxyUrl: String): Int {
         var count = 0
         if (!fredService.isConfigured) count++
         if (!beaService.isConfigured) count++
-        if (!marketProxyService.isConfigured) count++
+        if (!marketProxyService.isConfigured(customProxyUrl)) count++
         return count
     }
 

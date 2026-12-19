@@ -88,11 +88,13 @@ fun AurumApp(
     val history by viewModel.historicalReleases.collectAsStateWithLifecycle()
     val fedAnnouncements by viewModel.fedAnnouncements.collectAsStateWithLifecycle()
     val providerStatuses by viewModel.providerStatuses.collectAsStateWithLifecycle()
+    val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
     val filter by viewModel.calendarFilter.collectAsStateWithLifecycle()
     val selectedIntelEventId by viewModel.selectedIntelEventId.collectAsStateWithLifecycle()
     val selectedHistorySeries by viewModel.selectedHistorySeries.collectAsStateWithLifecycle()
     val detailEventId by viewModel.detailEventId.collectAsStateWithLifecycle()
     val aiStateMap by viewModel.aiStateMap.collectAsStateWithLifecycle()
+    val proxyTestState by viewModel.proxyTestState.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
     val lastFullSyncMs by viewModel.lastFullSyncMs.collectAsStateWithLifecycle()
@@ -183,6 +185,7 @@ fun AurumApp(
                                 strings = strings,
                                 language = prefs.language,
                                 timezone = prefs.timezone,
+                                surpriseThresholdPct = prefs.surpriseThresholdPct,
                                 quotes = quotes,
                                 events = events,
                                 fedAnnouncements = fedAnnouncements,
@@ -204,6 +207,7 @@ fun AurumApp(
                                 strings = strings,
                                 language = prefs.language,
                                 timezone = prefs.timezone,
+                                surpriseThresholdPct = prefs.surpriseThresholdPct,
                                 events = events,
                                 filter = filter,
                                 nowEpochMs = nowEpochMs,
@@ -220,6 +224,7 @@ fun AurumApp(
                                 strings = strings,
                                 language = prefs.language,
                                 timezone = prefs.timezone,
+                                surpriseThresholdPct = prefs.surpriseThresholdPct,
                                 events = events,
                                 quotes = quotes,
                                 selectedEventId = selectedIntelEventId,
@@ -231,9 +236,13 @@ fun AurumApp(
                         composable(TerminalRoute.History.route) {
                             HistoryScreen(
                                 strings = strings,
+                                timezone = prefs.timezone,
                                 allReleases = history,
+                                journalEntries = journalEntries,
                                 selectedSeries = selectedHistorySeries,
-                                onSelectSeries = viewModel::selectHistorySeries
+                                onSelectSeries = viewModel::selectHistorySeries,
+                                onOpenEventDetail = { eventId -> viewModel.openEventDetail(eventId) },
+                                onDeleteJournalEntry = viewModel::deleteJournalEntry
                             )
                         }
                         composable(TerminalRoute.Settings.route) {
@@ -241,12 +250,17 @@ fun AurumApp(
                                 strings = strings,
                                 prefs = prefs,
                                 providerStatuses = providerStatuses,
+                                proxyTestState = proxyTestState,
                                 lastFullSyncMs = lastFullSyncMs,
                                 nowEpochMs = nowEpochMs,
                                 onLanguageChange = viewModel::setLanguage,
                                 onTimezoneChange = viewModel::setTimezone,
                                 onThemeChange = viewModel::setThemeMode,
                                 onTogglePref = viewModel::updateBooleanPref,
+                                onSurpriseThresholdChange = viewModel::setSurpriseThreshold,
+                                onSaveProxyUrl = viewModel::saveCustomProxyBaseUrl,
+                                onTestProxyUrl = viewModel::testProxyConnection,
+                                onClearProxyTestState = viewModel::clearProxyTestState,
                                 onSyncIntervalChange = { hrs -> viewModel.setSyncInterval(hrs, context) },
                                 onManualSync = { viewModel.syncNow() }
                             )
@@ -258,15 +272,22 @@ fun AurumApp(
 
         val detailEvent = events.find { it.id == detailEventId }
         if (detailEvent != null) {
+            val existingJournal = journalEntries.find { it.eventId == detailEvent.id }
             EventDetailSheet(
                 event = detailEvent,
                 quotes = quotes,
+                journalEntry = existingJournal,
+                surpriseThresholdPct = prefs.surpriseThresholdPct,
                 strings = strings,
                 language = prefs.language,
                 timezone = prefs.timezone,
                 nowEpochMs = nowEpochMs,
                 onDismiss = { viewModel.closeEventDetail() },
                 onToggleAlert = { enabled -> viewModel.toggleEventAlert(detailEvent, enabled) },
+                onSaveJournal = { tag, spread, takeaway ->
+                    viewModel.saveJournalEntry(detailEvent, tag, spread, takeaway)
+                },
+                onDeleteJournal = { viewModel.deleteJournalEntry(detailEvent.id) },
                 onOpenInIntelligence = {
                     viewModel.closeEventDetail()
                     viewModel.selectIntelEvent(detailEvent.id)

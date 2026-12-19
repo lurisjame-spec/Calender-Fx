@@ -1,0 +1,9 @@
+name = "aurum-market-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Do NOT put API keys or secrets in this file.
+# Set secrets securely using Wrangler CLI:
+#   wrangler secret put TWELVE_DATA_API_KEY
+#   wrangler secret put FRED_API_KEY
+#   wrangler secret put PROXY_BEARER_TOKEN   # Optional

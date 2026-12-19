@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -36,6 +37,9 @@ class UserPreferencesRepository(private val context: Context) {
         val ALERT_15M = booleanPreferencesKey("alert_15m")
         val ALERT_5M = booleanPreferencesKey("alert_5m")
         val ALERT_ON_RELEASE = booleanPreferencesKey("alert_on_release")
+        val ALERT_MACRO_SURPRISE = booleanPreferencesKey("alert_macro_surprise")
+        val SURPRISE_THRESHOLD_PCT = doublePreferencesKey("surprise_threshold_pct")
+        val CUSTOM_PROXY_BASE_URL = stringPreferencesKey("custom_proxy_base_url")
         val SYNC_INTERVAL_HOURS = intPreferencesKey("sync_interval_hours")
         val AUTO_SYNC_RECONNECT = booleanPreferencesKey("auto_sync_reconnect")
         val LAST_FULL_SYNC_MS = longPreferencesKey("last_full_sync_ms")
@@ -60,6 +64,9 @@ class UserPreferencesRepository(private val context: Context) {
             alert15m = prefs[Keys.ALERT_15M] ?: true,
             alert5m = prefs[Keys.ALERT_5M] ?: true,
             alertOnRelease = prefs[Keys.ALERT_ON_RELEASE] ?: true,
+            alertMacroSurprise = prefs[Keys.ALERT_MACRO_SURPRISE] ?: true,
+            surpriseThresholdPct = prefs[Keys.SURPRISE_THRESHOLD_PCT] ?: 0.2,
+            customProxyBaseUrl = prefs[Keys.CUSTOM_PROXY_BASE_URL].orEmpty(),
             syncIntervalHours = prefs[Keys.SYNC_INTERVAL_HOURS] ?: 6,
             autoSyncOnReconnect = prefs[Keys.AUTO_SYNC_RECONNECT] ?: true,
             defaultCurrency = prefs[Keys.DEFAULT_CURRENCY] ?: "USD",
@@ -94,6 +101,14 @@ class UserPreferencesRepository(private val context: Context) {
         context.aurumDataStore.edit { it[Keys.DEFAULT_IMPACT] = impact.name }
     }
 
+    suspend fun setCustomProxyBaseUrl(url: String) {
+        context.aurumDataStore.edit { it[Keys.CUSTOM_PROXY_BASE_URL] = url.trim() }
+    }
+
+    suspend fun setSurpriseThresholdPct(threshold: Double) {
+        context.aurumDataStore.edit { it[Keys.SURPRISE_THRESHOLD_PCT] = threshold.coerceIn(0.05, 5.0) }
+    }
+
     suspend fun updateBoolean(keyName: String, value: Boolean) {
         context.aurumDataStore.edit { prefs ->
             when (keyName) {
@@ -108,6 +123,7 @@ class UserPreferencesRepository(private val context: Context) {
                 "a15m" -> prefs[Keys.ALERT_15M] = value
                 "a5m" -> prefs[Keys.ALERT_5M] = value
                 "onRelease" -> prefs[Keys.ALERT_ON_RELEASE] = value
+                "macroSurprise" -> prefs[Keys.ALERT_MACRO_SURPRISE] = value
                 "autoSyncReconnect" -> prefs[Keys.AUTO_SYNC_RECONNECT] = value
             }
         }

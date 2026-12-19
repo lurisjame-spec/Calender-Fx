@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.i18n.AurumStrings
 import com.example.core.time.TimezoneUtils
+import com.example.domain.intelligence.MacroSurpriseDetector
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.CalendarViewMode
@@ -52,6 +53,7 @@ import com.example.domain.model.EventCategory
 import com.example.domain.model.ImpactLevel
 import com.example.ui.CalendarFilterState
 import com.example.ui.components.ImpactBars
+import com.example.ui.components.SurpriseBadge
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.AurumTheme
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -62,6 +64,7 @@ fun CalendarScreen(
     strings: AurumStrings,
     language: AppLanguage,
     timezone: AppTimezone,
+    surpriseThresholdPct: Double,
     events: List<EconomicEvent>,
     filter: CalendarFilterState,
     nowEpochMs: Long,
@@ -308,6 +311,7 @@ fun CalendarScreen(
                             event = event,
                             language = language,
                             timezone = timezone,
+                            surpriseThresholdPct = surpriseThresholdPct,
                             nowEpochMs = nowEpochMs,
                             onClick = { onEventClick(event) }
                         )
@@ -324,10 +328,14 @@ private fun CalendarTableRow(
     event: EconomicEvent,
     language: AppLanguage,
     timezone: AppTimezone,
+    surpriseThresholdPct: Double,
     nowEpochMs: Long,
     onClick: () -> Unit
 ) {
     val isPast = event.releaseTimeEpochMs <= nowEpochMs
+    val surprise = remember(event, surpriseThresholdPct) {
+        MacroSurpriseDetector.evaluate(event, surpriseThresholdPct)
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -369,14 +377,23 @@ private fun CalendarTableRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = if (isPast) event.source else TimezoneUtils.formatCountdown(event.releaseTimeEpochMs, nowEpochMs),
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 9.sp,
-                    color = if (isPast) AurumTheme.colors.textMuted else MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isPast) event.source else TimezoneUtils.formatCountdown(event.releaseTimeEpochMs, nowEpochMs),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = if (isPast) AurumTheme.colors.textMuted else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (surprise != null) {
+                        SurpriseBadge(result = surprise)
+                    }
+                }
             }
             Text(
                 text = event.actualValue ?: "—",

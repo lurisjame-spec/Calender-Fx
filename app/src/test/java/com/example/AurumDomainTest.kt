@@ -1,8 +1,12 @@
 package com.example
 
+import com.example.core.time.SessionName
 import com.example.core.time.TimezoneUtils
+import com.example.core.time.TradingSessionUtils
 import com.example.data.remote.ReleaseCalendarProvider
 import com.example.domain.intelligence.GoldIntelligenceEngine
+import com.example.domain.intelligence.MacroSurpriseDetector
+import com.example.domain.intelligence.SurpriseDirection
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
@@ -12,6 +16,9 @@ import com.example.domain.model.GoldPressure
 import com.example.domain.model.ImpactLevel
 import com.example.domain.model.MarketQuote
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -84,6 +91,76 @@ class AurumDomainTest {
         )
         val analysis = GoldIntelligenceEngine.analyze(event, quotes)
         assertEquals(GoldPressure.MIXED_UNCERTAIN, analysis.pressure)
+    }
+
+    @Test
+    fun tradingSessionsDetectOverlapAndTimezoneConversion() {
+        // Wednesday Jan 14, 2026 at 09:00 ET = 14:00 UTC (both London 14:00 GMT and NY 09:00 EST active)
+        val winterOverlap = TimezoneUtils.nyDateTimeToEpochMs(LocalDate.of(2026, 1, 14), 9, 0)
+        val winterSnap = TradingSessionUtils.computeSnapshot(AppTimezone.MYANMAR, winterOverlap)
+        assertFalse(winterSnap.isWeekendClosed)
+        assertTrue(winterSnap.isLondonNyOverlap)
+        assertTrue(winterSnap.sessions.first { it.session == SessionName.LONDON }.isActive)
+        assertTrue(winterSnap.sessions.first { it.session == SessionName.NEW_YORK }.isActive)
+        assertTrue(winterSnap.overlapLocalWindow.startsWith("19:30–23:00"))
+
+        // Wednesday Jul 15, 2026 at 09:00 ET = 13:00 UTC (both London 14:00 BST and NY 09:00 EDT active)
+        val summerOverlap = TimezoneUtils.nyDateTimeToEpochMs(LocalDate.of(2026, 7, 15), 9, 0)
+        val summerSnap = TradingSessionUtils.computeSnapshot(AppTimezone.MALAYSIA, summerOverlap)
+        assertTrue(summerSnap.isLondonNyOverlap)
+        assertTrue(summerSnap.overlapLocalWindow.startsWith("20:00–23:30"))
+
+        // Saturday Dec 19, 2026 -> closed
+        val weekendEpoch = TimezoneUtils.nyDateTimeToEpochMs(LocalDate.of(2026, 12, 19), 10, 0)
+        val weekendSnap = TradingSessionUtils.computeSnapshot(AppTimezone.UTC, weekendEpoch)
+        assertTrue(weekendSnap.isWeekendClosed)
+        assertFalse(weekendSnap.isLondonNyOverlap)
+    }
+
+    @Test
+    fun macroSurpriseDetectorClassifiesInflationAndPayrolls() {
+        assertNull(MacroSurpriseDetector.evaluate(sampleEvent(actual = null, forecast = "2.8")))
+
+        val hotCpi = MacroSurpriseDetector.evaluate(sampleEvent(actual = "3.1", forecast = "2.8"), 0.2)
+        assertNotNull(hotCpi)
+        assertEquals(SurpriseDirection.HOT_UPSIDE, hotCpi!!.direction)
+        assertTrue(hotCpi.isSignificantAlert)
+
+        val coolCpi = MacroSurpriseDetector.evaluate(sampleEvent(actual = "2.5", forecast = "2.8"), 0.2)
+        assertNotNull(coolCpi)
+        assertEquals(SurpriseDirection.COOL_DOWNSIDE, coolCpi!!.direction)
+        assertTrue(coolCpi.isSignificantAlert)
+
+        val nfpBeat = sampleEvent(actual = "240", forecast = "180").copy(
+            seriesCode = "CES0000000001",
+            category = EventCategory.EMPLOYMENT,
+            unit = "K"
+        )
+        val nfpRes = MacroSurpriseDetector.evaluate(nfpBeat, 0.2)
+        assertNotNull(nfpRes)
+        assertEquals(SurpriseDirection.BEAT, nfpRes!!.direction)
+        assertTrue(nfpRes.isSignificantAlert)
+        assertTrue(nfpRes.badgeText.contains("K"))
+    }
+
+    @Test
+    fun realVsBreakevenPrefersFredAndFallsBackToDerived() {
+        val treasuryOnly = listOf(
+            MarketQuote("US10Y", "10Y", 4.30, "%", null, null, "Treasury", "2026-12-18", 1L, DataFreshness.LIVE),
+            MarketQuote("US10Y_REAL", "10Y TIPS", 2.00, "%", null, null, "Treasury", "2026-12-18", 1L, DataFreshness.LIVE)
+        )
+        val derived = MacroSurpriseDetector.computeRealVsBreakeven(treasuryOnly)
+        assertEquals(2.30, derived.effectiveBreakeven!!, 0.001)
+        assertTrue(derived.sourceSummary.contains("Derived"))
+
+        val withFred = treasuryOnly + listOf(
+            MarketQuote("T10YIE", "10Y BE", 2.35, "%", null, null, "FRED", "2026-12-18", 1L, DataFreshness.LIVE),
+            MarketQuote("DFEDTARU", "FF Upper", 4.50, "%", null, null, "FRED", "2026-12-18", 1L, DataFreshness.LIVE)
+        )
+        val fredSnap = MacroSurpriseDetector.computeRealVsBreakeven(withFred)
+        assertEquals(2.35, fredSnap.effectiveBreakeven!!, 0.001)
+        assertEquals(2.15, fredSnap.realPolicyRate!!, 0.001)
+        assertTrue(fredSnap.sourceSummary.contains("FRED"))
     }
 
     private fun sampleEvent(actual: String?, forecast: String?) = EconomicEvent(

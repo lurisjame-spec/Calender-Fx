@@ -86,3 +86,18 @@ interface NotificationLogDao {
     @Query("DELETE FROM notification_logs WHERE sentAtEpochMs < :cutoffMs")
     suspend fun pruneOld(cutoffMs: Long)
 }
+
+@Dao
+interface EventJournalDao {
+    @Query("SELECT * FROM event_journal ORDER BY updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<EventJournalEntity>>
+
+    @Query("SELECT * FROM event_journal WHERE eventId = :eventId LIMIT 1")
+    fun observeByEventId(eventId: String): Flow<EventJournalEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: EventJournalEntity)
+
+    @Query("DELETE FROM event_journal WHERE eventId = :eventId")
+    suspend fun deleteByEventId(eventId: String)
+}

@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingFlat
-import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.intelligence.MacroSurpriseResult
+import com.example.domain.intelligence.SurpriseDirection
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.GoldPressure
@@ -177,9 +179,9 @@ fun GoldPressureChip(
     modifier: Modifier = Modifier
 ) {
     val (fg, bg, icon) = when (pressure) {
-        GoldPressure.POTENTIAL_BULLISH -> Triple(AurumTheme.colors.bullish, AurumTheme.colors.bullishBg, Icons.Rounded.TrendingUp)
-        GoldPressure.POTENTIAL_BEARISH -> Triple(AurumTheme.colors.bearish, AurumTheme.colors.bearishBg, Icons.Rounded.TrendingDown)
-        GoldPressure.MIXED_UNCERTAIN -> Triple(AurumTheme.colors.mixed, AurumTheme.colors.mixedBg, Icons.Rounded.TrendingFlat)
+        GoldPressure.POTENTIAL_BULLISH -> Triple(AurumTheme.colors.bullish, AurumTheme.colors.bullishBg, Icons.AutoMirrored.Rounded.TrendingUp)
+        GoldPressure.POTENTIAL_BEARISH -> Triple(AurumTheme.colors.bearish, AurumTheme.colors.bearishBg, Icons.AutoMirrored.Rounded.TrendingDown)
+        GoldPressure.MIXED_UNCERTAIN -> Triple(AurumTheme.colors.mixed, AurumTheme.colors.mixedBg, Icons.AutoMirrored.Rounded.TrendingFlat)
         GoldPressure.AWAITING_REACTION -> Triple(AurumTheme.colors.neutral, AurumTheme.colors.neutralBg, Icons.Rounded.Schedule)
     }
     val label = if (language == AppLanguage.MYANMAR) pressure.labelMy else pressure.labelEn
@@ -222,5 +224,39 @@ fun TerminalNoticeBanner(
     ) {
         Icon(imageVector = Icons.Rounded.Info, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
         Text(text = text, style = MaterialTheme.typography.bodySmall, color = accent)
+    }
+}
+
+@Composable
+fun SurpriseBadge(
+    result: MacroSurpriseResult,
+    showBasis: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val (fg, bg) = when (result.direction) {
+        SurpriseDirection.HOT_UPSIDE -> AurumTheme.colors.bearish to AurumTheme.colors.bearishBg
+        SurpriseDirection.COOL_DOWNSIDE -> AurumTheme.colors.bullish to AurumTheme.colors.bullishBg
+        SurpriseDirection.BEAT -> AurumTheme.colors.mixed to AurumTheme.colors.mixedBg
+        SurpriseDirection.MISS -> AurumTheme.colors.live to AurumTheme.colors.liveBg
+        SurpriseDirection.INLINE -> AurumTheme.colors.neutral to AurumTheme.colors.neutralBg
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .border(0.75.dp, fg.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = if (showBasis) "${result.badgeText} ${result.basisLabel}" else result.badgeText,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

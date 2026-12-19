@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,11 +24,15 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,8 +57,10 @@ import com.example.domain.model.AppThemeMode
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.UserPreferencesState
 import com.example.notifications.NotificationHelper
+import com.example.ui.ProxyTestUiState
 import com.example.ui.components.SectionLabel
 import com.example.ui.components.TerminalCard
+import com.example.ui.components.TerminalNoticeBanner
 import com.example.ui.theme.AurumTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -62,12 +69,17 @@ fun SettingsScreen(
     strings: AurumStrings,
     prefs: UserPreferencesState,
     providerStatuses: List<ApiProviderStatus>,
+    proxyTestState: ProxyTestUiState,
     lastFullSyncMs: Long?,
     nowEpochMs: Long,
     onLanguageChange: (AppLanguage) -> Unit,
     onTimezoneChange: (AppTimezone) -> Unit,
     onThemeChange: (AppThemeMode) -> Unit,
     onTogglePref: (String, Boolean) -> Unit,
+    onSurpriseThresholdChange: (Double) -> Unit,
+    onSaveProxyUrl: (String) -> Unit,
+    onTestProxyUrl: (String) -> Unit,
+    onClearProxyTestState: () -> Unit,
     onSyncIntervalChange: (Int) -> Unit,
     onManualSync: () -> Unit,
     modifier: Modifier = Modifier
@@ -77,6 +89,7 @@ fun SettingsScreen(
     val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted -> notifGranted = granted }
+    var proxyInput by remember(prefs.customProxyBaseUrl) { mutableStateOf(prefs.customProxyBaseUrl) }
 
     LazyColumn(
         modifier = modifier
@@ -201,6 +214,113 @@ fun SettingsScreen(
                 SettingToggleRow("15 minutes before", prefs.alert15m) { onTogglePref("a15m", it) }
                 SettingToggleRow("5 minutes before", prefs.alert5m) { onTogglePref("a5m", it) }
                 SettingToggleRow("At release window open", prefs.alertOnRelease) { onTogglePref("onRelease", it) }
+                HorizontalDivider(color = AurumTheme.colors.borderSubtle, modifier = Modifier.padding(vertical = 6.dp))
+                SettingToggleRow("Macro Surprise Alerts", prefs.alertMacroSurprise) { onTogglePref("macroSurprise", it) }
+                if (prefs.alertMacroSurprise) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "SURPRISE THRESHOLD (Δ vs Fcst / Prev)",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        color = AurumTheme.colors.textMuted
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0.1, 0.2, 0.5, 1.0).forEach { threshold ->
+                            FilterChip(
+                                selected = prefs.surpriseThresholdPct == threshold,
+                                onClick = { onSurpriseThresholdChange(threshold) },
+                                label = { Text("$threshold%") },
+                                colors = settingsChipColors(),
+                                modifier = Modifier.testTag("settings_surprise_${threshold.toString().replace(".", "_")}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Market Proxy URL (public HTTPS endpoint only — no API keys stored in app)
+        item {
+            TerminalCard {
+                SectionLabel(title = "LIVE MARKET PROXY URL")
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Point to your deployed HTTPS proxy (/proxy/cloudflare-worker) for live XAUUSD, DXY, T10YIE & DFEDTARU. Keep all vendor API keys strictly inside Worker secrets.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AurumTheme.colors.textMuted
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = proxyInput,
+                    onValueChange = {
+                        proxyInput = it
+                        if (proxyTestState !is ProxyTestUiState.Idle) onClearProxyTestState()
+                    },
+                    label = { Text("Public HTTPS Proxy Base URL") },
+                    placeholder = { Text("https://aurum-market-proxy.example.workers.dev") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = AurumTheme.colors.borderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_proxy_url_input")
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onSaveProxyUrl(proxyInput) },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_proxy_save_button")
+                    ) {
+                        Text("Save URL")
+                    }
+                    OutlinedButton(
+                        onClick = { onTestProxyUrl(proxyInput) },
+                        enabled = proxyTestState !is ProxyTestUiState.Testing,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("settings_proxy_test_button")
+                    ) {
+                        if (proxyTestState is ProxyTestUiState.Testing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Testing")
+                        } else {
+                            Text("Test Proxy")
+                        }
+                    }
+                }
+                when (proxyTestState) {
+                    is ProxyTestUiState.Success -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TerminalNoticeBanner(
+                            text = proxyTestState.message,
+                            accent = AurumTheme.colors.bullish,
+                            background = AurumTheme.colors.bullishBg
+                        )
+                    }
+                    is ProxyTestUiState.Error -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TerminalNoticeBanner(
+                            text = proxyTestState.message,
+                            accent = AurumTheme.colors.bearish,
+                            background = AurumTheme.colors.bearishBg
+                        )
+                    }
+                    else -> Unit
+                }
             }
         }
 
@@ -302,7 +422,8 @@ fun SettingsScreen(
                     text = "• U.S. Dept. of the Treasury (Daily Par & TIPS Real Yield Curves)\n" +
                         "• U.S. Bureau of Labor Statistics (Public Data API v1/v2)\n" +
                         "• Federal Reserve Board (Official Monetary Policy & Speeches RSS)\n" +
-                        "• Optional: FRED API, BEA API, Licensed XAUUSD/DXY HTTPS Proxy\n" +
+                        "• Optional: FRED API (DTWEXBGS, T10YIE, DFEDTARU), BEA API\n" +
+                        "• Live XAUUSD/DXY Proxy: /proxy/cloudflare-worker (HTTPS)\n" +
                         "• AI Commentary: Gemini via Firebase AI Logic (App Check)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

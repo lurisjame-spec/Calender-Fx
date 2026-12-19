@@ -43,7 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.i18n.AurumStrings
+import com.example.core.time.SessionSnapshot
 import com.example.core.time.TimezoneUtils
+import com.example.core.time.TradingSessionUtils
+import com.example.domain.intelligence.MacroSurpriseDetector
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.DataFreshness
@@ -55,6 +58,7 @@ import com.example.domain.model.MarketQuote
 import com.example.ui.components.FreshnessBadge
 import com.example.ui.components.ImpactBars
 import com.example.ui.components.SectionLabel
+import com.example.ui.components.SurpriseBadge
 import com.example.ui.components.TerminalCard
 import com.example.ui.components.TerminalNoticeBanner
 import com.example.ui.components.TreasuryYieldBarChart
@@ -67,6 +71,7 @@ fun DashboardScreen(
     strings: AurumStrings,
     language: AppLanguage,
     timezone: AppTimezone,
+    surpriseThresholdPct: Double,
     quotes: List<MarketQuote>,
     events: List<EconomicEvent>,
     fedAnnouncements: List<FedAnnouncement>,
@@ -81,6 +86,12 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val marketStatus = remember(nowEpochMs / 60_000L) { TimezoneUtils.getGoldMarketStatus(nowEpochMs) }
+    val sessionSnapshot = remember(timezone, nowEpochMs / 60_000L) {
+        TradingSessionUtils.computeSnapshot(timezone, nowEpochMs)
+    }
+    val realVsBreakeven = remember(quotes) {
+        MacroSurpriseDetector.computeRealVsBreakeven(quotes)
+    }
     val upcomingHighUsd = remember(events, nowEpochMs / 60_000L) {
         events.filter {
             it.currency == "USD" &&
@@ -231,19 +242,44 @@ fun DashboardScreen(
                     YieldMiniTile("US 2Y", us2y, Modifier.weight(1f))
                     YieldMiniTile("REAL 10Y", real10y, Modifier.weight(1f))
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CompactSpreadTile(
+                        label = "10Y BREAKEVEN",
+                        valueText = realVsBreakeven.effectiveBreakeven?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—",
+                        subText = if (realVsBreakeven.breakeven10yFred != null) "FRED T10YIE" else "10Y − TIPS",
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactSpreadTile(
+                        label = "REAL POLICY",
+                        valueText = realVsBreakeven.realPolicyRate?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—",
+                        subText = realVsBreakeven.fedFundsUpper?.let { String.format(Locale.US, "FF %.2f%%", it) } ?: "FRED DFEDTARU",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = AurumTheme.colors.borderSubtle, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(10.dp))
                 TreasuryYieldBarChart(quotes = quotes)
-                us10y?.observationDate?.let { dt ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Source: U.S. Dept. of the Treasury · Curve date $dt",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AurumTheme.colors.textMuted
-                    )
-                }
+                Text(
+                    text = realVsBreakeven.sourceSummary + (us10y?.observationDate?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AurumTheme.colors.textMuted,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
             }
+        }
+
+        // Gold Trading Session & Overlap Tracker
+        item {
+            SessionTrackerCard(
+                snapshot = sessionSnapshot,
+                language = language,
+                timezone = timezone
+            )
         }
 
         // Next High-Impact USD Event Spotlight
@@ -344,6 +380,7 @@ fun DashboardScreen(
                     event = event,
                     language = language,
                     timezone = timezone,
+                    surpriseThresholdPct = surpriseThresholdPct,
                     nowEpochMs = nowEpochMs,
                     onClick = { onEventClick(event) }
                 )
@@ -563,13 +600,218 @@ private fun YieldMiniTile(label: String, quote: MarketQuote?, modifier: Modifier
 }
 
 @Composable
+private fun CompactSpreadTile(
+    label: String,
+    valueText: String,
+    subText: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.75.dp, AurumTheme.colors.borderSubtle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    color = AurumTheme.colors.textMuted,
+                    maxLines = 1
+                )
+                Text(
+                    text = subText,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = valueText,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionTrackerCard(
+    snapshot: SessionSnapshot,
+    language: AppLanguage,
+    timezone: AppTimezone
+) {
+    TerminalCard(
+        borderColor = if (snapshot.isLondonNyOverlap) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+        } else {
+            AurumTheme.colors.borderSubtle
+        },
+        modifier = Modifier.testTag("session_tracker_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (language == AppLanguage.MYANMAR) "ရွှေဈေးကွက် Session နှင့် Overlap" else "GOLD TRADING SESSIONS",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (language == AppLanguage.MYANMAR) snapshot.activeLiquidityLabelMy else snapshot.activeLiquidityLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (snapshot.isLondonNyOverlap) MaterialTheme.colorScheme.primary else AurumTheme.colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            val (fg, bg) = when {
+                snapshot.isWeekendClosed -> AurumTheme.colors.neutral to AurumTheme.colors.neutralBg
+                snapshot.isLondonNyOverlap -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer
+                else -> AurumTheme.colors.live to AurumTheme.colors.liveBg
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(bg)
+                    .border(0.75.dp, fg.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = when {
+                        snapshot.isWeekendClosed -> "CLOSED"
+                        snapshot.isLondonNyOverlap -> "OVERLAP LIVE"
+                        else -> TimezoneUtils.zoneShortLabel(timezone)
+                    },
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = fg
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        snapshot.sessions.forEach { win ->
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (win.isActive) AurumTheme.colors.bullish else AurumTheme.colors.borderSubtle
+                                )
+                        )
+                        Text(
+                            text = if (language == AppLanguage.MYANMAR) win.session.labelMy else win.session.labelEn,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (win.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (win.isActive) MaterialTheme.colorScheme.onSurface else AurumTheme.colors.textMuted
+                        )
+                    }
+                    Text(
+                        text = "${win.openLocalText}–${win.closeLocalText}",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        fontWeight = if (win.isActive) FontWeight.Bold else FontWeight.Normal,
+                        color = if (win.isActive) MaterialTheme.colorScheme.primary else AurumTheme.colors.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    if (win.isActive && win.progressFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(win.progressFraction.coerceIn(0.03f, 1f))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (snapshot.isLondonNyOverlap && win.session != com.example.core.time.SessionName.ASIA) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        AurumTheme.colors.bullish
+                                    }
+                                )
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        HorizontalDivider(color = AurumTheme.colors.borderSubtle, thickness = 0.75.dp)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "LDN–NY OVERLAP",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    color = AurumTheme.colors.textMuted
+                )
+                Text(
+                    text = snapshot.overlapLocalWindow,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = snapshot.overlapCountdownText,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (snapshot.isLondonNyOverlap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun CompactEventRow(
     event: EconomicEvent,
     language: AppLanguage,
     timezone: AppTimezone,
+    surpriseThresholdPct: Double,
     nowEpochMs: Long,
     onClick: () -> Unit
 ) {
+    val surprise = remember(event, surpriseThresholdPct) {
+        MacroSurpriseDetector.evaluate(event, surpriseThresholdPct)
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -610,12 +852,20 @@ private fun CompactEventRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = TimezoneUtils.formatCountdown(event.releaseTimeEpochMs, nowEpochMs),
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = TimezoneUtils.formatCountdown(event.releaseTimeEpochMs, nowEpochMs),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (surprise != null) {
+                        SurpriseBadge(result = surprise)
+                    }
+                }
             }
             Icon(
                 imageVector = if (event.alertEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,

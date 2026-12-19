@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.sp
 import com.example.core.i18n.AurumStrings
 import com.example.core.time.TimezoneUtils
 import com.example.domain.intelligence.GoldIntelligenceEngine
+import com.example.domain.intelligence.MacroSurpriseDetector
+import com.example.domain.intelligence.RealYieldSpreadSnapshot
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.AppTimezone
 import com.example.domain.model.EconomicEvent
@@ -47,16 +49,19 @@ import com.example.ui.AiBriefUiState
 import com.example.ui.components.GoldPressureChip
 import com.example.ui.components.ImpactBars
 import com.example.ui.components.SectionLabel
+import com.example.ui.components.SurpriseBadge
 import com.example.ui.components.TerminalCard
 import com.example.ui.components.TerminalNoticeBanner
 import com.example.ui.theme.AurumTheme
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.util.Locale
 
 @Composable
 fun IntelligenceScreen(
     strings: AurumStrings,
     language: AppLanguage,
     timezone: AppTimezone,
+    surpriseThresholdPct: Double,
     events: List<EconomicEvent>,
     quotes: List<MarketQuote>,
     selectedEventId: String?,
@@ -74,6 +79,12 @@ fun IntelligenceScreen(
     }
     val analysis = remember(selectedEvent, quotes) {
         selectedEvent?.let { GoldIntelligenceEngine.analyze(it, quotes) }
+    }
+    val surprise = remember(selectedEvent, surpriseThresholdPct) {
+        selectedEvent?.let { MacroSurpriseDetector.evaluate(it, surpriseThresholdPct) }
+    }
+    val realVsBe = remember(quotes) {
+        MacroSurpriseDetector.computeRealVsBreakeven(quotes)
     }
     val aiState = selectedEvent?.let { aiStateMap[it.id] } ?: AiBriefUiState.Idle
 
@@ -167,7 +178,15 @@ fun IntelligenceScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    GoldPressureChip(pressure = analysis.pressure, language = language)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GoldPressureChip(pressure = analysis.pressure, language = language)
+                        if (surprise != null) {
+                            SurpriseBadge(result = surprise, showBasis = true)
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = analysis.surpriseSummary,
@@ -182,6 +201,11 @@ fun IntelligenceScreen(
                         color = AurumTheme.colors.textMuted
                     )
                 }
+            }
+
+            // Real Yield vs Breakeven Inflation Decomposition
+            item {
+                RealYieldDecompositionCard(snapshot = realVsBe)
             }
 
             // 1. Historical & Release Facts
@@ -384,5 +408,62 @@ private fun AnalysisBulletCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RealYieldDecompositionCard(snapshot: RealYieldSpreadSnapshot) {
+    TerminalCard(modifier = Modifier.testTag("real_yield_breakeven_card")) {
+        SectionLabel(title = "REAL YIELD VS BREAKEVEN")
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "10Y Nominal = 10Y Real Yield (TIPS) + 10Y Breakeven Inflation",
+            style = MaterialTheme.typography.bodySmall,
+            color = AurumTheme.colors.textMuted
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SpreadStatColumn("10Y NOM", snapshot.nominal10y?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—", Modifier.weight(1f))
+            SpreadStatColumn("10Y TIPS", snapshot.real10yTips?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—", Modifier.weight(1f), AurumTheme.colors.live)
+            SpreadStatColumn("BREAKEVEN", snapshot.effectiveBreakeven?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—", Modifier.weight(1f), MaterialTheme.colorScheme.primary)
+            SpreadStatColumn("REAL POL.", snapshot.realPolicyRate?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—", Modifier.weight(1f))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Source: ${snapshot.sourceSummary}" + (snapshot.fedFundsUpper?.let { String.format(Locale.US, " · Fed Funds Upper %.2f%%", it) } ?: ""),
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            color = AurumTheme.colors.textMuted
+        )
+    }
+}
+
+@Composable
+private fun SpreadStatColumn(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            color = AurumTheme.colors.textMuted,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            maxLines = 1
+        )
     }
 }

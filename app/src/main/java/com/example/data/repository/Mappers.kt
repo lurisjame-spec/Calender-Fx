@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.local.EconomicEventEntity
+import com.example.data.local.EventJournalEntity
 import com.example.data.local.FedAnnouncementEntity
 import com.example.data.local.HistoricalReleaseEntity
 import com.example.data.local.MarketQuoteEntity
@@ -9,6 +10,7 @@ import com.example.domain.model.ApiProviderStatus
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EconomicEvent
 import com.example.domain.model.EventCategory
+import com.example.domain.model.EventJournalEntry
 import com.example.domain.model.FedAnnouncement
 import com.example.domain.model.HistoricalRelease
 import com.example.domain.model.ImpactLevel
@@ -94,4 +96,14 @@ fun ProviderSyncStatusEntity.toDomain(): ApiProviderStatus = ApiProviderStatus(
     lastSyncEpochMs = lastSyncEpochMs,
     lastError = lastError,
     endpointSummary = endpointSummary
+)
+
+fun EventJournalEntity.toDomain(): EventJournalEntry = EventJournalEntry(
+    eventId = eventId,
+    eventTitle = eventTitle,
+    seriesCode = seriesCode,
+    observedReactionTag = observedReactionTag,
+    spreadSlippageNote = spreadSlippageNote,
+    takeawayNote = takeawayNote,
+    updatedAtEpochMs = updatedAtEpochMs
 )

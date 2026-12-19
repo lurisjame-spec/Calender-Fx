@@ -151,6 +151,16 @@ data class ApiProviderStatus(
     val endpointSummary: String
 )
 
+data class EventJournalEntry(
+    val eventId: String,
+    val eventTitle: String,
+    val seriesCode: String,
+    val observedReactionTag: String,
+    val spreadSlippageNote: String,
+    val takeawayNote: String,
+    val updatedAtEpochMs: Long
+)
+
 data class UserPreferencesState(
     val language: AppLanguage = AppLanguage.ENGLISH,
     val timezone: AppTimezone = AppTimezone.DEVICE_LOCAL,
@@ -166,6 +176,9 @@ data class UserPreferencesState(
     val alert15m: Boolean = true,
     val alert5m: Boolean = true,
     val alertOnRelease: Boolean = true,
+    val alertMacroSurprise: Boolean = true,
+    val surpriseThresholdPct: Double = 0.2,
+    val customProxyBaseUrl: String = "",
     val syncIntervalHours: Int = 6,
     val autoSyncOnReconnect: Boolean = true,
     val defaultCurrency: String = "USD",

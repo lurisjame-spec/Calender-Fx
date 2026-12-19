@@ -97,3 +97,14 @@ data class NotificationLogEntity(
     val triggerType: String,
     val sentAtEpochMs: Long
 )
+
+@Entity(tableName = "event_journal")
+data class EventJournalEntity(
+    @PrimaryKey val eventId: String,
+    val eventTitle: String,
+    val seriesCode: String,
+    val observedReactionTag: String,
+    val spreadSlippageNote: String,
+    val takeawayNote: String,
+    val updatedAtEpochMs: Long
+)
