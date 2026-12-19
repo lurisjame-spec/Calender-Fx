@@ -28,7 +28,7 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Accept SDK licenses & install Android 36 SDK
+      - name: Accept SDK licenses & install Android 36/37 SDK
         run: |
           SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
@@ -37,6 +37,8 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
           "$SDKMANAGER" "platforms;android-36.1" || true
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" || true
+          "$SDKMANAGER" "platforms;android-37" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
